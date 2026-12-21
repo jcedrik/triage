@@ -18,10 +18,17 @@ jobs:
       - run: ruff check triage tests bench
 
   test:
-    runs-on: ubuntu-latest
+    # ubuntu-latest is now Ubuntu 26.04, which has no Python 3.9 build in
+    # actions/setup-python, so only the 3.9 job runs on 24.04; the others stay
+    # on the latest image. Remove the include (and 3.9) when requires-python
+    # drops 3.9, or before GitHub retires the ubuntu-24.04 runner.
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     strategy:
       matrix:
         python-version: ["3.9", "3.11", "3.13"]
+        include:
+          - python-version: "3.9"
+            os: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,6 +36,29 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: python -m pytest tests/ -v
+
+  # The core must install and run with no extras: PyYAML is only for --sigma.
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - name: Core runs without importing PyYAML
+        run: |
+          python - <<'PY'
+          import sys
+          from triage import cli
+          code = cli.main(["samples/alerts.json", "--quiet"])
+          assert code == 1, code
+          assert "yaml" not in sys.modules, "the core imported yaml"
+          print("core ok, yaml not imported")
+          PY
+      - name: Sample must exit 1 (critical incident present)
+        run: |
+          if triage samples/alerts.json --quiet; then echo "expected exit 1" && exit 1; fi
 
   # The labelled benchmark is part of CI: a scoring change that drops
   # campaign recall below 1.0 or raises the false-positive rate above 5 %
@@ -41,7 +71,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e .
+      - run: pip install -e ".[sigma]"
       - name: Evaluate against the labelled week dataset
         run: |
           python bench/evaluate.py bench/data/week.json --pivot-src-ip --json | tee result.json
@@ -51,6 +81,18 @@ jobs:
           assert r["false_positive_rate"] <= 0.05, r
           assert r["precision_at_10"] >= 0.9, r
           print("benchmark gate passed")
+          PY
+      # Same gate with the shipped Sigma rules: a rule that fires on benign
+      # noise and pushes it to High fails the build.
+      - name: Same gate with the shipped Sigma rules
+        run: |
+          python bench/evaluate.py bench/data/week.json --pivot-src-ip --sigma rules --json | tee result_sigma.json
+          python - <<'PY'
+          import json; r = json.load(open("result_sigma.json"))
+          assert r["campaign_recall"] >= 1.0, r
+          assert r["false_positive_rate"] <= 0.05, r
+          assert r["precision_at_10"] >= 0.9, r
+          print("sigma benchmark gate passed")
           PY
       - name: Sample must still exit 1 (critical incident present)
         run: |

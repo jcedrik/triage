@@ -11,6 +11,7 @@ from __future__ import annotations
 import enum
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
+from typing import Optional
 
 
 class Severity(enum.IntEnum):
@@ -47,11 +48,16 @@ class Alert:
     src_ip: str = ""
     dst_ip: str = ""
     raw: str = ""             # original message, for reference
+    # Set when the alert comes from a Sigma rule match: rule_id, title,
+    # level, tags, file. None for alerts read from the input itself.
+    sigma: Optional[dict] = None
 
     def to_dict(self) -> dict:
         d = asdict(self)
         d["timestamp"] = self.timestamp.isoformat()
         d["severity"] = self.severity.label()
+        if self.sigma is None:
+            del d["sigma"]  # keep the report shape unchanged for input alerts
         return d
 
 

@@ -1,0 +1,32 @@
+title: Offensive Tool User Agent In Suricata HTTP Logs
+id: 4cc1e062-8f63-4f52-bb9c-9b987f9410b4
+related:
+    - id: c42a3073-30fb-48ae-8c99-c23ada84b103  # SigmaHQ "Hack Tool User Agent" (proxy logs)
+      type: similar
+status: experimental
+description: |
+    An HTTP request whose user agent belongs to an offensive web tool, read
+    from Suricata http records. No IDS signature has to fire for this one:
+    it runs on the protocol log, which is where Sigma adds detections that
+    the IDS rule set does not have.
+references:
+    - https://docs.suricata.io/en/latest/output/eve/eve-json-format.html
+    - https://attack.mitre.org/techniques/T1190/
+author: Jean-Cedrik Dorelas
+date: 2026-12-21
+tags:
+    - attack.initial-access
+    - attack.t1190
+logsource:
+    product: suricata
+    service: http
+detection:
+    selection:
+        http.http_user_agent|contains:
+            - 'sqlmap'
+            - 'nikto'
+            - 'Nmap Scripting Engine'
+    condition: selection
+falsepositives:
+    - Authorised vulnerability scans
+level: high

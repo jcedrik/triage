@@ -1,0 +1,32 @@
+title: Command And Control Beacon To An External Destination
+id: edd3903a-e432-4eff-8154-b0dc154d18b7
+status: experimental
+description: |
+    An alert that names a C2 channel or a beacon, on traffic to a public
+    address. Beacons between internal hosts are filtered out here and are
+    better handled as lateral movement.
+references:
+    - https://attack.mitre.org/techniques/T1071/
+author: Jean-Cedrik Dorelas
+date: 2026-12-21
+tags:
+    - attack.command-and-control
+    - attack.t1071
+logsource:
+    product: triage
+detection:
+    selection:
+        signature|re|i: '(^|[^a-z0-9])c2([^a-z0-9]|$)|beacon'
+    filter_main_internal_destination:
+        dst_ip|cidr:
+            - '10.0.0.0/8'
+            - '172.16.0.0/12'
+            - '192.168.0.0/16'
+    filter_main_destination_empty:
+        dst_ip: ''
+    filter_main_destination_null:
+        dst_ip: null
+    condition: selection and not 1 of filter_main_*
+falsepositives:
+    - Monitoring agents whose product name contains beacon
+level: high

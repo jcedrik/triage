@@ -1,0 +1,32 @@
+title: Web Application Attack Allowed From An External Source
+id: 59f4013a-fbdd-40b9-bfc4-d5edc4a24b90
+status: experimental
+description: |
+    Suricata raised a Web Application Attack alert, the packet was not dropped
+    (action allowed) and the source is outside the internal ranges. An inbound
+    web attack that reached the server is the usual first step against a
+    public-facing application.
+references:
+    - https://docs.suricata.io/en/latest/output/eve/eve-json-format.html
+    - https://attack.mitre.org/techniques/T1190/
+author: Jean-Cedrik Dorelas
+date: 2026-12-21
+tags:
+    - attack.initial-access
+    - attack.t1190
+logsource:
+    product: suricata
+    service: alert
+detection:
+    selection:
+        alert.category: 'Web Application Attack'
+        alert.action: 'allowed'
+    filter_main_internal_source:
+        src_ip|cidr:
+            - '10.0.0.0/8'
+            - '172.16.0.0/12'
+            - '192.168.0.0/16'
+    condition: selection and not 1 of filter_main_*
+falsepositives:
+    - An external scanner you contracted; add its address in a filter_optional_ search
+level: high
