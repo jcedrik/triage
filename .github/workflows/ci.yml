@@ -41,7 +41,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e .
+      - run: pip install -e ".[sigma]"
       - name: Evaluate against the labelled week dataset
         run: |
           python bench/evaluate.py bench/data/week.json --pivot-src-ip --json | tee result.json
@@ -51,6 +51,18 @@ jobs:
           assert r["false_positive_rate"] <= 0.05, r
           assert r["precision_at_10"] >= 0.9, r
           print("benchmark gate passed")
+          PY
+      # Same gate with the shipped Sigma rules: a rule that fires on benign
+      # noise and pushes it to High fails the build.
+      - name: Same gate with the shipped Sigma rules
+        run: |
+          python bench/evaluate.py bench/data/week.json --pivot-src-ip --sigma rules --json | tee result_sigma.json
+          python - <<'PY'
+          import json; r = json.load(open("result_sigma.json"))
+          assert r["campaign_recall"] >= 1.0, r
+          assert r["false_positive_rate"] <= 0.05, r
+          assert r["precision_at_10"] >= 0.9, r
+          print("sigma benchmark gate passed")
           PY
       - name: Sample must still exit 1 (critical incident present)
         run: |

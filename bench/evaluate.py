@@ -13,10 +13,12 @@ Metrics (all computed from the ground-truth labels triage never sees):
                      real attack, or split one)
   precision@k        of the k top-ranked incidents, how many contain an attack
 
-Run with and without --pivot-src-ip to see what cross-host correlation buys.
+Run with and without --pivot-src-ip to see what cross-host correlation buys,
+and with --sigma rules/ to see what a rule set does to the same numbers. A
+Sigma alert inherits the label of the record it matched.
 
 Usage:
-    python bench/evaluate.py bench/data/week.json [--window 30] [--pivot-src-ip]
+    python bench/evaluate.py bench/data/week.json [--window 30] [--pivot-src-ip] [--sigma rules/]
 """
 
 from __future__ import annotations
@@ -31,13 +33,23 @@ from triage.parsers import parse_json
 from triage.scorer import score_all
 
 
-def evaluate(path: str, window: int, pivot: bool, k: int = 10) -> dict:
+def evaluate(path: str, window: int, pivot: bool, k: int = 10, sigma_path: str = "") -> dict:
     raw = json.load(open(path))
     label_by_key = {}
     for a in raw:
         label_by_key[(a["timestamp"], a["host"], a["signature"], a.get("src_ip", ""))] = (a["label"], a.get("campaign", ""))
 
     alerts = parse_json(path)
+    sigma_label = {}
+    detections = []
+    if sigma_path:
+        from triage import sigma
+        ruleset = sigma.load_rules(sigma_path)
+        source, records = sigma.read_records(path, fmt="json")
+        detections = sigma.run(ruleset.rules, source, records)
+        for d in detections:
+            sigma_label[id(d.alert)] = (records[d.index]["label"], records[d.index].get("campaign", ""))
+            alerts.append(d.alert)
     incidents = Correlator(window_minutes=window, pivot_src_ip=pivot).correlate(alerts)
     score_all(incidents)
     ranked = sorted(incidents, key=lambda i: i.risk_score, reverse=True)
@@ -52,7 +64,10 @@ def evaluate(path: str, window: int, pivot: bool, k: int = 10) -> dict:
         labels = Counter()
         camps = set()
         for a in inc.alerts:
-            lab, camp = label_by_key[(a.timestamp.strftime("%Y-%m-%dT%H:%M:%S"), a.source_host, a.signature, a.src_ip)]
+            if id(a) in sigma_label:
+                lab, camp = sigma_label[id(a)]
+            else:
+                lab, camp = label_by_key[(a.timestamp.strftime("%Y-%m-%dT%H:%M:%S"), a.source_host, a.signature, a.src_ip)]
             labels[lab] += 1
             if camp.startswith("ATK"):
                 camps.add(camp)
@@ -70,7 +85,7 @@ def evaluate(path: str, window: int, pivot: bool, k: int = 10) -> dict:
             if actionable:
                 benign_high += 1
 
-    return {
+    res = {
         "alerts": len(alerts),
         "incidents": len(incidents),
         "reduction": round(len(alerts) / max(len(incidents), 1), 1),
@@ -83,6 +98,10 @@ def evaluate(path: str, window: int, pivot: bool, k: int = 10) -> dict:
         "purity": round(1 - mixed / max(len(incidents), 1), 3),
         f"precision_at_{k}": round(topk_hits / min(k, len(ranked)), 3) if ranked else 0,
     }
+    if sigma_path:
+        res["sigma_matches"] = len(detections)
+        res["sigma_matches_on_benign"] = sum(1 for d in detections if sigma_label[id(d.alert)][0] == "benign")
+    return res
 
 
 def main() -> None:
@@ -91,8 +110,9 @@ def main() -> None:
     ap.add_argument("--window", type=int, default=30)
     ap.add_argument("--pivot-src-ip", action="store_true")
     ap.add_argument("--json", action="store_true", help="print JSON only")
+    ap.add_argument("--sigma", default="", help="also run the Sigma rules in this file or directory")
     a = ap.parse_args()
-    res = evaluate(a.dataset, a.window, a.pivot_src_ip)
+    res = evaluate(a.dataset, a.window, a.pivot_src_ip, sigma_path=a.sigma)
     if a.json:
         print(json.dumps(res))
         return
