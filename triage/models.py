@@ -51,6 +51,11 @@ class Alert:
     # Set when the alert comes from a Sigma rule match: rule_id, title,
     # level, tags, file. None for alerts read from the input itself.
     sigma: Optional[dict] = None
+    # Position of the input record this alert was read from or matched on
+    # (array index, CSV row, or non-empty eve.json line). Lets the scorer
+    # tell a second detection on the same record from a second event. Not
+    # part of the report; None when unknown (alerts built in code).
+    record: Optional[int] = field(default=None, compare=False)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -58,6 +63,7 @@ class Alert:
         d["severity"] = self.severity.label()
         if self.sigma is None:
             del d["sigma"]  # keep the report shape unchanged for input alerts
+        del d["record"]  # internal bookkeeping, not a report field
         return d
 
 

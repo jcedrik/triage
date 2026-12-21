@@ -446,3 +446,86 @@ def test_bench_rules_cannot_see_labels(tmp_path):
     (tmp_path / "cheat.yml").write_text(GOOD.replace("{host: x}", "{label: attack}"))
     res = ev.evaluate("bench/data/week.json", 30, True, sigma_path=str(tmp_path))
     assert res["sigma_matches"] == 0
+
+
+# ---- review follow-up: a Sigma hit on an already-alerted record is not a second signal ----
+
+_LONE_HIGH = {"timestamp": "2026-06-13T02:00:00", "host": "db-01",
+              "signature": "Large outbound transfer", "severity": "high",
+              "technique_id": "T1041", "src_ip": "10.0.0.9"}
+_SAME_TACTIC_RULE = """
+title: Outbound transfer from a database host
+id: 6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d10
+status: test
+logsource: {product: triage}
+detection:
+  sel: {host|startswith: db-}
+  condition: sel
+level: high
+tags: [attack.exfiltration, attack.t1041]
+"""
+
+
+def _score_with_rule(tmp_path, records):
+    src = tmp_path / "alerts.json"
+    src.write_text(json.dumps(records))
+    rd = tmp_path / "rules"
+    rd.mkdir()
+    (rd / "r.yml").write_text(_SAME_TACTIC_RULE)
+    rs = sigma.load_rules(str(rd))
+    assert rs.skipped == []
+    alerts = load(str(src))
+    source, recs = sigma.read_records(str(src))
+    hits = sigma.run(rs.rules, source, recs)
+    incidents = Correlator().correlate(alerts + [d.alert for d in hits])
+    score_all(incidents)
+    return incidents, hits
+
+
+def test_sigma_on_the_same_record_keeps_the_single_stage_cap(tmp_path):
+    incidents, hits = _score_with_rule(tmp_path, [_LONE_HIGH])
+    assert len(hits) == 1 and len(incidents) == 1
+    inc = incidents[0]
+    assert len({a.signature for a in inc.alerts}) == 2  # two names, one event
+    assert inc.risk_score == 59
+    assert inc.severity == Severity.MEDIUM
+
+
+def test_sigma_on_a_second_record_still_counts(tmp_path):
+    quiet = dict(_LONE_HIGH, timestamp="2026-06-13T02:05:00",
+                 signature="Routine connection", severity="low")
+    incidents, hits = _score_with_rule(tmp_path, [_LONE_HIGH, quiet])
+    assert len(hits) == 2 and len(incidents) == 1
+    # Record 1 is now a separate event: its first signature differs from
+    # record 0's, so the incident is no longer single-signature.
+    assert incidents[0].risk_score > 59
+
+
+def test_record_positions_line_up_for_eve(tmp_path):
+    lines = [
+        json.dumps({"timestamp": "2026-06-13T02:00:00", "event_type": "flow", "dest_ip": "10.0.0.5"}),
+        "",
+        json.dumps({"timestamp": "2026-06-13T02:00:01", "event_type": "alert", "dest_ip": "10.0.0.5",
+                    "src_ip": "10.9.9.9", "alert": {"signature": "X", "severity": 2}}),
+    ]
+    p = tmp_path / "eve.json"
+    p.write_text("\n".join(lines) + "\n")
+    [alert] = load(str(p))
+    _, recs = sigma.read_records(str(p))
+    assert alert.record == 1
+    assert recs[alert.record]["event_type"] == "alert"
+
+
+def test_record_is_not_in_the_report():
+    [a, *_] = load("samples/alerts.json")
+    assert a.record == 0
+    assert "record" not in a.to_dict()
+
+
+def test_json_array_with_a_non_object_is_rejected(tmp_path):
+    p = tmp_path / "bad.json"
+    p.write_text(json.dumps([_LONE_HIGH, "oops"]))
+    with pytest.raises(ValueError, match="index 1: not a JSON object"):
+        load(str(p))
+    with pytest.raises(ValueError, match="index 1: not a JSON object"):
+        sigma.read_records(str(p))

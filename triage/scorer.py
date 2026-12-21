@@ -65,12 +65,28 @@ def score_incident(inc: Incident) -> None:
     # second signature is, on the labelled benchmark, a backup job or a
     # scanner far more often than an intrusion. Cap it just below HIGH so it
     # is still visible but does not page anyone. A lone CRITICAL still does.
-    distinct_sigs = len({a.signature for a in inc.alerts})
+    distinct_sigs = _distinct_signatures(inc)
     if worst < Severity.CRITICAL and distinct_tactics <= 1 and distinct_sigs == 1:
         score = min(score, _SINGLE_STAGE_CAP)
 
     inc.risk_score = min(score, 100)
     inc.severity = _severity_from_score(inc.risk_score)
+
+
+def _distinct_signatures(inc: Incident) -> int:
+    """Signatures that fired on separate input records.
+
+    Two detections on one record are one event seen twice (an IDS alert and a
+    Sigma rule matching the same eve.json line, say), not a second signal. So
+    each record counts once, under the first alert read from it: input alerts
+    come before Sigma alerts, so the IDS signature is the one kept. Alerts
+    with no record (built in code) each count as their own record.
+    """
+    seen: dict[object, str] = {}
+    for n, a in enumerate(inc.alerts):
+        key = ("record", a.record) if a.record is not None else ("alert", n)
+        seen.setdefault(key, a.signature)
+    return len(set(seen.values()))
 
 
 def _severity_from_score(score: int) -> Severity:

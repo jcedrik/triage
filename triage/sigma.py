@@ -703,7 +703,11 @@ def read_records(path: str, fmt: str = "auto") -> tuple[str, list[dict]]:
             data = json.load(f)
         if not isinstance(data, list):
             raise ValueError("expected a JSON array of alert objects")
-        return "triage", [r for r in data if isinstance(r, dict)]
+        # Same check as parsers.parse_json, so record i here is alert i there.
+        for i, r in enumerate(data):
+            if not isinstance(r, dict):
+                raise ValueError(f"bad alert at index {i}: not a JSON object")
+        return "triage", data
     if fmt == "csv":
         with open(path, "r", encoding="utf-8", newline="") as f:
             return "triage", list(csv.DictReader(f))
@@ -734,7 +738,9 @@ def run(rules: list[Rule], source: str, records: list[dict]) -> list[Detection]:
     for i, rec in enumerate(records):
         for rule in active:
             if rule.matches(rec):
-                out.append(Detection(i, rule, to_alert(rule, rec, source)))
+                alert = to_alert(rule, rec, source)
+                alert.record = i
+                out.append(Detection(i, rule, alert))
     return out
 
 

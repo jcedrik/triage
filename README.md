@@ -27,7 +27,7 @@ flowchart LR
     P --> C[Correlator<br/>host + time window]
     C --> C2[Pivot on external src_ip<br/>cross-host campaigns]
     C2 --> SC[Scorer<br/>worst alert + tactic span + volume<br/>single-stage cap]
-    SC --> M[MITRE ATT&CK<br/>51 techniques, 14 tactics]
+    SC --> M[MITRE ATT&CK<br/>52 techniques, 13 tactics]
     M --> R1[terminal]
     M --> R2[JSON]
     M --> R3[HTML dashboard]
@@ -125,10 +125,11 @@ would glue the whole estate into one incident.
 tactic, +2 per alert capped at 16. One rule learned from the benchmark: an
 incident made of a single signature in a single tactic is capped at 59
 (Medium) unless that alert is Critical. That is what separates a backup job
-from an intrusion.
+from an intrusion. Two detections on the same input record (an IDS alert and
+a Sigma rule on one eve.json line) count as one signature here.
 
-**MITRE mapping** covers 51 techniques across all 14 enterprise tactics,
-listed in [`docs/MITRE.md`](docs/MITRE.md). Tactics are sorted in kill-chain
+**MITRE mapping** covers 52 techniques across 13 of the 14 enterprise tactics
+(all but Resource Development), listed in [`docs/MITRE.md`](docs/MITRE.md). Tactics are sorted in kill-chain
 order so the report reads as a story: Initial Access, Execution, Credential
 Access, Exfiltration.
 
@@ -198,12 +199,11 @@ Shipped rules, all written for this repo and MIT like the code
 | Credential Dumping Named By An Endpoint Sensor | triage | critical | T1003 |
 | Command And Control Beacon To An External Destination | triage | high | T1071 |
 
-**Known issue (scoring, follow-up):** a Sigma rule that matches a record
-which already raised an alert adds a second signature to the incident, and the
-single-stage cap only applies to one-signature incidents. On the eve sample
-that is what moves the exfiltration incident from 59 to 64. The scorer is
-left as is in this change; the benchmark table above is the check that the
-shipped rules do not do this to benign noise, run it on yours.
+A Sigma rule that matches a record which already raised an alert does not
+count as a second signature for the single-stage cap: one record is one
+event. On the eve sample the exfiltration incident stays at 59 (Medium) with
+the rules loaded; before this rule it went to 64. The benchmark tables above
+did not move.
 
 ## Into Sentinel
 
@@ -243,7 +243,7 @@ triage/
 rules/           Sigma rules: suricata/ for EVE, triage/ for JSON and CSV alerts
 bench/           labelled datasets, generator, evaluator, RESULTS.md
 docs/RUNBOOK.md  incident response with triage, NIST SP 800-61r3, one replayed incident
-tests/           85 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
+tests/           101 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 ```
 
 ## Next

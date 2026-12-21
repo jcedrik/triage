@@ -58,6 +58,8 @@ def parse_json(path: str) -> list[Alert]:
 
     alerts: list[Alert] = []
     for i, obj in enumerate(data):
+        if not isinstance(obj, dict):
+            raise ValueError(f"bad alert at index {i}: not a JSON object")
         try:
             alerts.append(Alert(
                 timestamp=_parse_ts(obj["timestamp"]),
@@ -69,6 +71,7 @@ def parse_json(path: str) -> list[Alert]:
                 src_ip=obj.get("src_ip", ""),
                 dst_ip=obj.get("dst_ip", ""),
                 raw=obj.get("raw", ""),
+                record=i,
             ))
         except (KeyError, ValueError) as e:
             raise ValueError(f"bad alert at index {i}: {e}") from e
@@ -100,6 +103,7 @@ def parse_csv(path: str) -> list[Alert]:
                     category=row.get("category", "") or "",
                     src_ip=row.get("src_ip", "") or "",
                     dst_ip=row.get("dst_ip", "") or "",
+                    record=i,
                 ))
             except (KeyError, ValueError) as e:
                 raise ValueError(f"bad row {i + 2}: {e}") from e  # +2: header+0index
@@ -126,11 +130,13 @@ def parse_suricata_eve(path: str) -> list[Alert]:
     (ET Open and Sigma-derived rules do), otherwise from the signature text.
     """
     alerts: list[Alert] = []
+    pos = -1  # index among non-empty lines, the same one sigma.read_records uses
     with open(path, "r", encoding="utf-8") as f:
         for n, line in enumerate(f, start=1):
             line = line.strip()
             if not line:
                 continue
+            pos += 1
             try:
                 ev = json.loads(line)
             except ValueError as e:
@@ -160,6 +166,7 @@ def parse_suricata_eve(path: str) -> list[Alert]:
                 src_ip=ev.get("src_ip", ""),
                 dst_ip=ev.get("dest_ip", ""),
                 raw=line[:500],
+                record=pos,
             ))
     return alerts
 
