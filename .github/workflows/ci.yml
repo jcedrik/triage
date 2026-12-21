@@ -30,6 +30,29 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: python -m pytest tests/ -v
 
+  # The core must install and run with no extras: PyYAML is only for --sigma.
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install .
+      - name: Core runs without importing PyYAML
+        run: |
+          python - <<'PY'
+          import sys
+          from triage import cli
+          code = cli.main(["samples/alerts.json", "--quiet"])
+          assert code == 1, code
+          assert "yaml" not in sys.modules, "the core imported yaml"
+          print("core ok, yaml not imported")
+          PY
+      - name: Sample must exit 1 (critical incident present)
+        run: |
+          if triage samples/alerts.json --quiet; then echo "expected exit 1" && exit 1; fi
+
   # The labelled benchmark is part of CI: a scoring change that drops
   # campaign recall below 1.0 or raises the false-positive rate above 5 %
   # on the reference dataset fails the build.

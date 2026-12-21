@@ -19,8 +19,9 @@ restored host". This runbook says which is which.
 Rev. 2 described a four-phase cycle: Preparation; Detection and Analysis;
 Containment, Eradication and Recovery; Post-Incident Activity. Rev. 3 drops
 it for the six Functions of the NIST Cybersecurity Framework 2.0, because
-incidents are now frequent and can run for weeks or months, so lessons have
-to flow back continuously rather than once at the end.
+incidents are now frequent and more damaging, and recovering from them often
+takes weeks or months, so lessons have to flow back continuously rather than
+once at the end.
 
 - **Govern, Identify, Protect** are the preparation layer. NIST is explicit
   that they are not part of incident response itself, but response fails
@@ -35,7 +36,7 @@ Rev. 2 phases map onto the Functions like this (Table 1 of the publication):
 |---|---|
 | Preparation | Govern, Identify (all categories), Protect |
 | Detection and Analysis | Detect, Identify (Improvement) |
-| Containment, Eradication and Recovery | Respond, Recover |
+| Containment, Eradication and Recovery | Respond, Recover, Identify (Improvement) |
 | Post-Incident Activity | Identify (Improvement) |
 
 Subcategory ids below (GV.RR-02, DE.AE-03, ...) are the CSF 2.0 ones the
@@ -48,7 +49,7 @@ read the publication for the exact text.
 |---|---|---|
 | Govern | GV.RR-02 roles and authorities | Name who reads the triage output on shift and who may isolate a host. A Critical with nobody allowed to act on it is a report, not a response. |
 | Govern | GV.PO-01 policy | Write down what each triage severity triggers. Suggested default: Critical pages on-call now, High is opened the same shift, Medium is reviewed daily, Low and Info feed hunting only. `triage` exits `1` on any Critical so a pipeline can page on it. |
-| Govern | GV.OC-03 legal and contractual requirements | Know the notification clocks (regulator, customers, insurer) before you need them. triage timestamps (`first_seen`) are where the clock usually starts. |
+| Govern | GV.OC-03 legal and contractual requirements | Know the notification clocks (regulator, customers, insurer) before you need them. They usually start when the organisation becomes aware of the incident or declares it (DE.AE-08), not at the first malicious event; record that moment in the ticket. triage's `first_seen` gives the other number reports ask for: how long the attacker was there before anyone knew. |
 | Identify | ID.AM-01, ID.AM-02 inventories | triage keys incidents on the host it is given. Keep an inventory that maps addresses to owners and roles, or an incident on `10.0.0.5` tells nobody whose server it is. |
 | Identify | ID.AM-03 network data flows | The internal ranges in the shipped Sigma rules (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and the pivot's private ranges are an encoding of this. If your estate uses other ranges, change both. |
 | Identify | ID.RA-03 threats | Keep a Sigma rule directory per threat you care about, tagged with ATT&CK. `--sigma rules` turns those tags into tactics on the incident. |

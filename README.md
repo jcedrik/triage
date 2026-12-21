@@ -134,7 +134,7 @@ Access, Exfiltration.
 
 ## Sigma rules
 
-`--sigma PATH` loads every `.yml` under PATH and runs it on the input, the way
+`--sigma PATH` loads every `.yml` and `.yaml` file under PATH and runs it on the input, the way
 [Chainsaw](https://github.com/WithSecureLabs/chainsaw) and
 [Hayabusa](https://github.com/Yamato-Security/hayabusa) run Sigma on event
 logs: rules are evaluated in place, nothing is converted to a SIEM query
@@ -161,14 +161,24 @@ Supported subset (Sigma specification 2.1.0):
 
 Fields are the input's own names; nested EVE fields use a dotted path
 (`alert.signature`, `http.http_user_agent`). A list value matches when any of
-its items does. `re` is a case-sensitive search, as in the specification.
+its items does. A value with no wildcard that reads as a number also matches
+the same number written differently (`1` and `1.0`). `re` is a case-sensitive
+search, as in the specification, run on at most the first 64 KiB of a field.
+Plain values, `contains`, `startswith` and `endswith` are matched without
+regular expression backtracking, so a long field cannot stall a run.
 
 Everything else is reported on stderr and the rule is skipped, never
 half-evaluated: other modifiers (`base64`, `base64offset`, `windash`, `utf16*`,
 `gt`/`lt`, `neq`, `fieldref`, `expand`, time modifiers), aggregations (`|` in
 the condition, `timeframe`), correlation rules, multi-document collections,
 other logsources, a missing `level`, and rules with status `deprecated` or
-`unsupported` (Hayabusa does not load those by default either).
+`unsupported` (Hayabusa does not load those by default either). A file that is
+not UTF-8, not a regular file, larger than 1 MiB, uses YAML aliases or repeats
+a key is skipped the same way.
+
+Treat rule files as code: `re` patterns come from the rule, so only load rules
+you have read. Rules are YAML 1.1, so quote values YAML would otherwise turn
+into something else: `'yes'`, `'on'`, `'0x17'`, `'010'`, dates.
 
 ```
 $ triage samples/eve.json --sigma rules --quiet
@@ -188,12 +198,12 @@ Shipped rules, all written for this repo and MIT like the code
 | Credential Dumping Named By An Endpoint Sensor | triage | critical | T1003 |
 | Command And Control Beacon To An External Destination | triage | high | T1071 |
 
-One thing to know before you write rules: a Sigma rule that matches a record
+**Known issue (scoring, follow-up):** a Sigma rule that matches a record
 which already raised an alert adds a second signature to the incident, and the
 single-stage cap only applies to one-signature incidents. On the eve sample
-that is what moves the exfiltration incident from 59 to 64. The benchmark
-table above is the check that the shipped rules do not do this to benign
-noise; run it on yours.
+that is what moves the exfiltration incident from 59 to 64. The scorer is
+left as is in this change; the benchmark table above is the check that the
+shipped rules do not do this to benign noise, run it on yours.
 
 ## Into Sentinel
 
