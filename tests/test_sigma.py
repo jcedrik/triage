@@ -338,3 +338,111 @@ def test_cli_min_level_and_skip_report(tmp_path, capsys):
     data = json.loads(out.read_text())
     sigma_alerts = [a for i in data["incidents"] for a in i["alerts"] if "sigma" in a]
     assert [a["sigma"]["level"] for a in sigma_alerts] == ["critical"]
+
+
+# ---- review fixes: escapes before implicit wildcards, no backtracking ----
+
+WIN = {"Image": "C:\\Windows\\System32\\cmd.exe", "CommandLine": "copy x C:\\Users\\a\\AppData\\Local\\Temp\\y"}
+
+
+def test_trailing_backslash_with_startswith_and_contains():
+    assert hit({"Image|startswith": "C:\\Windows\\"}, WIN)
+    assert not hit({"Image|startswith": "C:\\Windows\\Temp\\"}, WIN)
+    assert hit({"CommandLine|contains": "\\Temp\\"}, WIN)
+    assert not hit({"Image|contains": "\\Temp\\"}, WIN)
+    assert hit({"Image|endswith": "\\cmd.exe"}, WIN)
+
+
+def test_keyword_with_trailing_backslash():
+    assert hit(["\\Temp\\"], WIN)
+    assert not hit(["\\Temp\\"], {"CommandLine": "C:\\Tempo"})
+
+
+def test_wildcards_do_not_backtrack_on_long_fields():
+    import time
+    rec = {"f": "a" * 10_000}
+    start = time.perf_counter()
+    assert not hit({"f|contains": "a*b*c"}, rec)
+    assert not hit({"f": "*a*a*a*a*b"}, rec)
+    assert hit({"f": "a*a*a*a*a"}, rec)
+    assert time.perf_counter() - start < 0.1
+
+
+def test_numbers_compare_numerically_when_both_are_numbers():
+    assert hit({"dest_port": "80.0"})
+    assert hit({"dest_port": 80.0})
+    assert not hit({"id": "12345678901234567891"}, {"id": "12345678901234567890"})  # no float rounding
+    assert not hit({"dest_port": "8*"}, {"dest_port": "90"})
+    assert hit({"dest_port": "8?"})
+
+
+def test_re_input_is_capped():
+    rec = {"f": "a" * (sigma.RE_INPUT_CAP + 10) + "X"}
+    assert not hit({"f|re": "X"}, rec)
+    assert hit({"f|re": "^a+$"}, rec)  # sees only the capped prefix
+
+
+# ---- review fixes: hostile or broken rule files are skipped ----
+
+GOOD = "title: t\nlevel: low\nlogsource: {product: triage}\ndetection: {sel: {host: x}, condition: sel}\n"
+
+
+def _skips(tmp_path, name, content):
+    p = tmp_path / name
+    if isinstance(content, bytes):
+        p.write_bytes(content)
+    else:
+        p.write_text(content)
+    rs = sigma.load_rules(str(p))
+    assert rs.rules == []
+    return rs.skipped[0].reason
+
+
+def test_yaml_aliases_and_duplicate_keys_are_rejected(tmp_path):
+    alias = "a: &x [lol, lol]\n" + GOOD + "tags: [*x, *x]\n"
+    assert "aliases" in _skips(tmp_path, "alias.yml", alias)
+    dup = GOOD + "level: critical\n"
+    assert "duplicate key 'level'" in _skips(tmp_path, "dup.yml", dup)
+    dup_field = GOOD.replace("{host: x}", "{host: x, host: y}")
+    assert "duplicate key 'host'" in _skips(tmp_path, "dupf.yml", dup_field)
+
+
+def test_bad_types_and_titles_are_rejected(tmp_path):
+    assert "tags must be a list of strings" in _skips(tmp_path, "t.yml", GOOD + "tags: attack.t1110\n")
+    assert "tags must be a list of strings" in _skips(tmp_path, "t2.yml", GOOD + "tags: [{a: b}]\n")
+    assert "id must be a string" in _skips(tmp_path, "i.yml", GOOD + "id: [1, 2]\n")
+    ctrl = GOOD.replace("title: t", 'title: "evil\\x1b[2Jtitle"')
+    assert "control characters" in _skips(tmp_path, "c.yml", ctrl)
+
+
+def test_unreadable_or_oversized_files_are_skipped(tmp_path):
+    assert "not UTF-8" in _skips(tmp_path, "latin.yml", GOOD.encode() + b"description: caf\xe9\n")
+    big = GOOD + "description: '" + "x" * (sigma.MAX_RULE_BYTES + 1) + "'\n"
+    assert "larger than" in _skips(tmp_path, "big.yml", big)
+    deep = GOOD.replace("condition: sel", "condition: '" + "(" * 5000 + "sel" + ")" * 5000 + "'")
+    assert "nested too deeply" in _skips(tmp_path, "deep.yml", deep)
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "mkfifo"), reason="needs a POSIX FIFO")
+def test_fifo_named_like_a_rule_does_not_block(tmp_path):
+    import os
+    os.mkfifo(tmp_path / "x.yml")
+    (tmp_path / "ok.yml").write_text(GOOD)
+    rs = sigma.load_rules(str(tmp_path))
+    assert [r.title for r in rs.rules] == ["t"]
+    assert rs.skipped[0].reason == "not a regular file"
+
+
+def test_cli_singular_applies(capsys):
+    cli.main(["samples/alerts.csv", "--sigma", "rules/triage/triage_c2_beacon_to_external_destination.yml", "--quiet"])
+    assert "1 applies to triage input; 1 match from 1 rule" in capsys.readouterr().err
+
+
+def test_bench_rules_cannot_see_labels(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bench_evaluate", "bench/evaluate.py")
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+    (tmp_path / "cheat.yml").write_text(GOOD.replace("{host: x}", "{label: attack}"))
+    res = ev.evaluate("bench/data/week.json", 30, True, sigma_path=str(tmp_path))
+    assert res["sigma_matches"] == 0

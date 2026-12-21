@@ -40,7 +40,10 @@ import ipaddress
 import json
 import os
 import re
+import stat
+import unicodedata
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Optional
 
 from . import mitre
@@ -55,6 +58,9 @@ LEVELS: dict[str, Severity] = {
     "high": Severity.HIGH,
     "critical": Severity.CRITICAL,
 }
+
+# |re runs on at most this many characters of a field value.
+RE_INPUT_CAP = 64 * 1024
 
 SUPPORTED_MODIFIERS = {"contains", "startswith", "endswith", "all", "re", "i", "m", "s",
                        "cidr", "exists", "cased"}
@@ -132,18 +138,68 @@ def _yaml():
     return yaml
 
 
+MAX_RULE_BYTES = 1024 * 1024
+
+
+def _strict_loader():
+    """yaml.SafeLoader that also refuses aliases (no billion-laughs through
+    tags or logsource) and duplicate keys (YAML would keep the last one
+    silently, which changes what the rule means)."""
+    yaml = _yaml()
+
+    class StrictLoader(yaml.SafeLoader):
+        def compose_node(self, parent, index):
+            if self.check_event(yaml.events.AliasEvent):
+                mark = self.peek_event().start_mark
+                raise yaml.composer.ComposerError(None, None, "YAML aliases are not allowed in rules", mark)
+            return super().compose_node(parent, index)
+
+        def construct_mapping(self, node, deep=False):
+            seen = set()
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                try:
+                    duplicate = key in seen
+                except TypeError:  # unhashable key, the base class reports it
+                    continue
+                if duplicate:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"duplicate key {key!r}", key_node.start_mark)
+                seen.add(key)
+            return super().construct_mapping(node, deep=deep)
+
+    return yaml, StrictLoader
+
+
+def _read_rule_file(f: str) -> str:
+    """Regular files only (a FIFO named x.yml would block forever), at most
+    MAX_RULE_BYTES, UTF-8."""
+    fd = os.open(f, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise SigmaError("not a regular file")
+        data = fh.read(MAX_RULE_BYTES + 1)
+    if len(data) > MAX_RULE_BYTES:
+        raise SigmaError(f"larger than {MAX_RULE_BYTES} bytes")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise SigmaError(f"not UTF-8: {e.reason} at byte {e.start}") from e
+
+
 def load_rules(path: str) -> RuleSet:
     """Load every .yml/.yaml file under path (a directory or a single file).
 
     Rules outside the supported subset land in RuleSet.skipped with the
-    reason, they are never half-loaded."""
-    yaml = _yaml()
+    reason, they are never half-loaded. Rule files are treated as trusted
+    configuration, like code: load rules you have read."""
+    yaml, loader = _strict_loader()
     if os.path.isdir(path):
         files = []
         for root, dirs, names in os.walk(path):
             dirs.sort()
             files += [os.path.join(root, n) for n in sorted(names) if n.endswith((".yml", ".yaml"))]
-    elif os.path.isfile(path):
+    elif os.path.exists(path):
         files = [path]
     else:
         raise OSError(f"no such Sigma rule file or directory: {path}")
@@ -151,10 +207,19 @@ def load_rules(path: str) -> RuleSet:
     rs = RuleSet()
     for f in files:
         try:
-            with open(f, "r", encoding="utf-8") as fh:
-                docs = [d for d in yaml.safe_load_all(fh) if d is not None]
+            text = _read_rule_file(f)
+            docs = [d for d in yaml.load_all(text, Loader=loader) if d is not None]
+        except SigmaError as e:
+            rs.skipped.append(Skipped(f, str(e)))
+            continue
+        except OSError as e:
+            rs.skipped.append(Skipped(f, f"cannot read: {e.strerror or e}"))
+            continue
         except yaml.YAMLError as e:
             rs.skipped.append(Skipped(f, f"invalid YAML: {str(e).splitlines()[0]}"))
+            continue
+        except RecursionError:
+            rs.skipped.append(Skipped(f, "YAML nested too deeply"))
             continue
         if len(docs) != 1:
             rs.skipped.append(Skipped(f, "multi-document rule collections are not supported"
@@ -164,6 +229,8 @@ def load_rules(path: str) -> RuleSet:
             rs.rules.append(parse_rule(docs[0], f))
         except SigmaError as e:
             rs.skipped.append(Skipped(f, str(e)))
+        except RecursionError:
+            rs.skipped.append(Skipped(f, "detection or condition nested too deeply"))
     return rs
 
 
@@ -178,7 +245,19 @@ def parse_rule(doc: Any, path: str = "<rule>") -> Rule:
     title = doc.get("title")
     if not isinstance(title, str) or not title.strip():
         raise SigmaError("missing title")
-    status = str(doc.get("status", "")).lower()
+    if any(unicodedata.category(c) == "Cc" for c in title):
+        # The title is printed to the terminal and into KQL comments.
+        raise SigmaError("title contains control characters")
+    rule_id = doc.get("id", "")
+    if not isinstance(rule_id, str):
+        raise SigmaError("id must be a string")
+    raw_tags = doc.get("tags") or []
+    if not isinstance(raw_tags, list) or not all(isinstance(t, str) for t in raw_tags):
+        raise SigmaError("tags must be a list of strings")
+    status = doc.get("status", "")
+    if not isinstance(status, str):
+        raise SigmaError("status must be a string")
+    status = status.lower()
     if status in SKIPPED_STATUSES:
         raise SigmaError(f"status is {status}")
     level = doc.get("level")
@@ -189,7 +268,7 @@ def parse_rule(doc: Any, path: str = "<rule>") -> Rule:
     detection = doc.get("detection")
     if not isinstance(detection, dict):
         raise SigmaError("missing detection")
-    tags = [str(t) for t in (doc.get("tags") or [])]
+    tags = list(raw_tags)
     techniques: list[str] = []
     for t in tags:
         m = _TECHNIQUE_TAG.match(t)
@@ -198,7 +277,7 @@ def parse_rule(doc: Any, path: str = "<rule>") -> Rule:
     return Rule(
         path=path,
         title=title.strip(),
-        rule_id=str(doc.get("id", "")),
+        rule_id=rule_id,
         level=level.lower(),
         status=status,
         product=product,
@@ -212,6 +291,8 @@ def parse_rule(doc: Any, path: str = "<rule>") -> Rule:
 def _parse_logsource(ls: Any) -> tuple[str, str]:
     if not isinstance(ls, dict):
         raise SigmaError("missing logsource")
+    if not all(isinstance(v, str) for k, v in ls.items() if k in ("category", "product", "service")):
+        raise SigmaError("logsource category, product and service must be strings")
     product = str(ls.get("product", "")).lower()
     if product not in PRODUCTS:
         desc = ", ".join(f"{k}: {v}" for k, v in ls.items() if k in ("category", "product", "service"))
@@ -255,7 +336,7 @@ def _compile_search(name: str, body: Any) -> Predicate:
             maps = [_compile_map(name, x) for x in body]
             return lambda r: any(m(r) for m in maps)
         if all(_is_scalar(x) and x is not None for x in body):
-            kws = [_wildcard(_to_str(x), contains=True) for x in body]
+            kws = [_Glob(_to_str(x), lead=True, trail=True) for x in body]
             return lambda r: any(_keyword_hit(r, k) for k in kws)
         raise SigmaError(f"search {name!r} mixes maps and values")
     raise SigmaError(f"search {name!r} must be a map or a non-empty list")
@@ -279,7 +360,7 @@ def _compile_keyword_map(name: str, key: str, value: Any) -> Predicate:
         raise SigmaError(f"keyword modifier {key!r} in search {name!r} is not supported")
     if not isinstance(value, list) or len(value) < 2 or not all(_is_scalar(v) and v is not None for v in value):
         raise SigmaError(f"'|all' in search {name!r} needs a list of at least two values")
-    kws = [_wildcard(_to_str(v), contains=True) for v in value]
+    kws = [_Glob(_to_str(v), lead=True, trail=True) for v in value]
     return lambda r: all(_keyword_hit(r, k) for k in kws)
 
 
@@ -335,7 +416,9 @@ def _compile_field(key: str, value: Any) -> Predicate:
                 rx = re.compile(_to_str(v), flags)
             except re.error as e:
                 raise SigmaError(f"{key}: bad regular expression {v!r}: {e}") from e
-            matchers.append(lambda s, rx=rx: rx.search(s) is not None)
+            # Rule regexes are trusted like code, field values are not: cap
+            # how much of a field a pattern is run on.
+            matchers.append(lambda s, rx=rx: rx.search(s[:RE_INPUT_CAP]) is not None)
     elif "cidr" in mset:
         matchers = []
         for v in values:
@@ -345,18 +428,12 @@ def _compile_field(key: str, value: Any) -> Predicate:
                 raise SigmaError(f"{key}: bad CIDR {v!r}") from e
             matchers.append(lambda s, net=net: _in_net(s, net))
     else:
-        cased = "cased" in mset
-        matchers = []
-        for v in values:
-            text = _to_str(v)
-            if "contains" in mset:
-                text = "*" + text + "*"
-            elif "startswith" in mset:
-                text = text + "*"
-            elif "endswith" in mset:
-                text = "*" + text
-            rx = _wildcard(text, cased=cased)
-            matchers.append(lambda s, rx=rx: rx.fullmatch(s) is not None)
+        # The implicit wildcards of contains/startswith/endswith are added
+        # after escapes are read, so the backslash that ends a value such as
+        # C:\Windows\ stays a literal backslash.
+        lead = bool(mset & {"contains", "endswith"})
+        trail = bool(mset & {"contains", "startswith"})
+        matchers = [_Glob(_to_str(v), lead=lead, trail=trail, cased="cased" in mset).match for v in values]
 
     def field_has(r: dict, m) -> bool:
         return any(m(s) for s in _leaf_strings(_resolve(r, fname)))
@@ -476,27 +553,95 @@ def _to_str(v: Any) -> str:
     return str(v)
 
 
-def _wildcard(text: str, contains: bool = False, cased: bool = False) -> "re.Pattern[str]":
-    """Sigma string -> compiled regex. '*' is any run, '?' one character,
-    a backslash escapes '*', '?' and itself, any other backslash is literal."""
-    if contains:
-        text = "*" + text + "*"
-    out = []
+_STAR = object()
+_QMARK = object()
+_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def _as_number(s: str) -> Optional[Decimal]:
+    if not _NUMBER.fullmatch(s):
+        return None
+    try:
+        return Decimal(s)
+    except InvalidOperation:  # pragma: no cover - the regex already filters
+        return None
+
+
+def _sigma_tokens(text: str) -> list:
+    """Read a Sigma string: '*' is any run, '?' one character, a backslash
+    escapes '*', '?' and itself, any other backslash is a literal one."""
+    out: list = []
     i = 0
     while i < len(text):
         c = text[i]
         if c == "\\" and i + 1 < len(text) and text[i + 1] in "*?\\":
-            out.append(re.escape(text[i + 1]))
+            out.append(text[i + 1])
             i += 2
             continue
-        if c == "*":
-            out.append(".*")
-        elif c == "?":
-            out.append(".")
-        else:
-            out.append(re.escape(c))
+        out.append(_STAR if c == "*" else _QMARK if c == "?" else c)
         i += 1
-    return re.compile("".join(out), re.DOTALL | (0 if cased else re.IGNORECASE))
+    return out
+
+
+class _Glob:
+    """A Sigma string value, matched without regex backtracking.
+
+    The value is cut on its '*' wildcards into segments of literal
+    characters and '?'. Each segment has a fixed length, so it compiles to a
+    regex with no quantifier. The first segment must sit at the start and the
+    last at the end (unless the value starts or ends with '*'); the ones in
+    between are found left to right with a leftmost search, which is enough
+    for '*' and keeps the cost linear in the number of segments instead of
+    exponential in the number of stars.
+
+    A value with no wildcard that reads as a number also matches a field that
+    reads as the same number (1.0 and 1)."""
+
+    def __init__(self, text: str, lead: bool = False, trail: bool = False, cased: bool = False):
+        tokens = _sigma_tokens(text)
+        wild = any(t is _STAR or t is _QMARK for t in tokens)
+        if lead:
+            tokens.insert(0, _STAR)
+        if trail:
+            tokens.append(_STAR)
+        flags = re.DOTALL | (0 if cased else re.IGNORECASE)
+        segments: list[list] = [[]]
+        for t in tokens:
+            if t is _STAR:
+                segments.append([])
+            else:
+                segments[-1].append(t)
+        self.segments = [
+            (len(seg), re.compile("".join("." if t is _QMARK else re.escape(t) for t in seg), flags))
+            for seg in segments
+        ]
+        self.number = None if (wild or lead or trail) else _as_number(text)
+
+    def match(self, s: str) -> bool:
+        if self.number is not None:
+            n = _as_number(s)
+            if n is not None:
+                return n == self.number
+        segs = self.segments
+        if len(segs) == 1:
+            return segs[0][1].fullmatch(s) is not None
+        first_len, first = segs[0]
+        pos = 0
+        if first_len:
+            if first.match(s) is None:
+                return False
+            pos = first_len
+        for length, rx in segs[1:-1]:
+            if length:
+                m = rx.search(s, pos)
+                if m is None:
+                    return False
+                pos = m.end()
+        last_len, last = segs[-1]
+        if last_len:
+            start = len(s) - last_len
+            return start >= pos and last.fullmatch(s, start) is not None
+        return True
 
 
 def _resolve(record: dict, name: str) -> Any:
@@ -534,9 +679,9 @@ def _all_leaves(value: Any):
         yield _to_str(value)
 
 
-def _keyword_hit(record: dict, rx: "re.Pattern[str]") -> bool:
+def _keyword_hit(record: dict, glob: _Glob) -> bool:
     """Keyword search: anywhere in any value of the record."""
-    return any(rx.fullmatch(s) for s in _all_leaves(record))
+    return any(glob.match(s) for s in _all_leaves(record))
 
 
 def _in_net(s: str, net) -> bool:

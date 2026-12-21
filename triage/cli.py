@@ -67,7 +67,7 @@ def _run_sigma(args, alerts) -> int:
     fired = len({d.rule.path for d in detections})
     print(f"triage: sigma: {len(ruleset.rules)} rules loaded, {len(ruleset.skipped)} skipped, "
           f"{len(ruleset.rules) - len(rules)} below --sigma-min-level; "
-          f"{applicable} apply to {source} input; "
+          f"{applicable} {'applies' if applicable == 1 else 'apply'} to {source} input; "
           f"{len(detections)} {'match' if len(detections) == 1 else 'matches'} "
           f"from {fired} {'rule' if fired == 1 else 'rules'}",
           file=sys.stderr)
