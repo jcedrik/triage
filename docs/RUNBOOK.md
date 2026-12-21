@@ -208,9 +208,9 @@ incident filed under the attacker's address.
   the single-stage cap applies. It used to score 64 (High) only because the
   Sigma exfiltration rule matched the same record as the Suricata signature,
   and two signatures on one record lifted the cap. That was right for a
-  reason that is not about the attack, so for the signature part of the cap
-  the scorer now counts one record as one event (tactics and volume still
-  count every alert). The cost is that this real exfiltration step is now
+  reason that is not about the attack, so a Sigma match on a record that
+  already raised an alert no longer counts as a second signature for the cap
+  (tactics and volume still count every alert). The cost is that this real exfiltration step is now
   Medium, reviewed daily instead of the same shift. What should lift it is
   action item 1: attributed to `10.0.0.5`, the transfer joins INC-0002.
 - Nothing was blocked: every alert action is `allowed`. That is a Protect

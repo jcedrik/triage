@@ -484,6 +484,8 @@ def _write(tmp_path, name, text):
 def _rules(tmp_path, *texts):
     rd = tmp_path / "rules"
     rd.mkdir(exist_ok=True)
+    for stale in rd.iterdir():
+        stale.unlink()
     for n, t in enumerate(texts):
         (rd / f"r{n}.yml").write_text(t)
     rs = sigma.load_rules(str(rd))
@@ -505,6 +507,15 @@ def _run(tmp_path, records, *rule_texts, origin=True):
     return alerts, [d.alert for d in hits]
 
 
+def _two_nights(tmp_path, *rule_texts):
+    second = dict(_LONE_HIGH, timestamp="2026-06-13T02:05:00")
+    return _run(tmp_path, [_LONE_HIGH, second], *rule_texts)
+
+
+_NIGHT_1 = _rule("Transfer A", "6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d11", "{timestamp: '2026-06-13T02:00:00'}")
+_NIGHT_2 = _rule("Transfer B", "6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d12", "{timestamp: '2026-06-13T02:05:00'}")
+
+
 def test_sigma_on_the_same_record_keeps_the_single_stage_cap(tmp_path):
     alerts, hits = _run(tmp_path, [_LONE_HIGH], _ANY_DB)
     [inc] = _score(alerts + hits)
@@ -520,26 +531,50 @@ def test_without_an_origin_each_sigma_alert_is_its_own_event(tmp_path):
 
 
 def test_alert_order_does_not_change_the_score(tmp_path):
-    alerts, hits = _run(tmp_path, [_LONE_HIGH], _ANY_DB)
-    [a] = _score(alerts + hits)
-    alerts, hits = _run(tmp_path, [_LONE_HIGH], _ANY_DB)
-    [b] = _score(hits + alerts)
-    assert a.risk_score == b.risk_score == 59
+    for rules in ((_ANY_DB,), (_NIGHT_1,), (_NIGHT_1, _NIGHT_2)):
+        alerts, hits = _two_nights(tmp_path, *rules)
+        [a] = _score(alerts + hits)
+        alerts, hits = _two_nights(tmp_path, *rules)
+        [b] = _score(hits + alerts)
+        assert a.risk_score == b.risk_score == 59
 
 
-def test_different_sigma_hits_on_two_records_are_two_events(tmp_path):
-    second = dict(_LONE_HIGH, timestamp="2026-06-13T02:05:00")
-    rule_a = _rule("Transfer A", "6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d11", "{timestamp: '2026-06-13T02:00:00'}")
-    rule_b = _rule("Transfer B", "6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d12", "{timestamp: '2026-06-13T02:05:00'}")
-    alerts, hits = _run(tmp_path, [_LONE_HIGH, second], rule_a, rule_b)
+def test_more_sigma_matches_never_lower_the_score(tmp_path):
+    alerts, hits = _two_nights(tmp_path, _NIGHT_1)
+    [one] = _score(alerts + hits)
+    alerts, hits = _two_nights(tmp_path, _ANY_DB)
+    [both] = _score(alerts + hits)
+    assert both.risk_score >= one.risk_score
+
+
+def test_sigma_hits_on_alerted_records_do_not_lift_the_cap(tmp_path):
+    # Same IDS signature twice, a different Sigma rule on each line: every
+    # Sigma hit sits on a line that already raised the same alert, so this is
+    # the backup job seen twice. Main scored it 68; the cap keeps it at 59.
+    alerts, hits = _two_nights(tmp_path, _NIGHT_1, _NIGHT_2)
     assert len(hits) == 2
     [inc] = _score(alerts + hits)
-    assert inc.risk_score > 59  # same IDS signature, but each record has its own extra detection
+    assert inc.risk_score == 59
 
 
-def test_same_signature_on_two_records_is_still_one_kind_of_event(tmp_path):
-    second = dict(_LONE_HIGH, timestamp="2026-06-13T02:05:00")
-    alerts, hits = _run(tmp_path, [_LONE_HIGH, second], _ANY_DB)
+def test_two_sigma_rules_on_one_alerted_record_keep_the_cap(tmp_path):
+    rule_b = _rule("Database egress", "6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d14", "{host: db-01}")
+    alerts, hits = _run(tmp_path, [_LONE_HIGH], _ANY_DB, rule_b)
+    assert len(hits) == 2
+    [inc] = _score(alerts + hits)
+    assert inc.risk_score == 59
+
+
+def test_a_sigma_rule_with_another_tactic_still_lifts_the_cap(tmp_path):
+    other = _rule("Credential access from a database host", "6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d15",
+                  "{host|startswith: db-}", tag="attack.t1003")
+    alerts, hits = _run(tmp_path, [_LONE_HIGH], other)
+    [inc] = _score(alerts + hits)
+    assert inc.risk_score > 59
+
+
+def test_same_signature_on_two_records_is_still_one_signature(tmp_path):
+    alerts, hits = _two_nights(tmp_path, _ANY_DB)
     [inc] = _score(alerts + hits)
     assert inc.risk_score == 59  # a backup job seen twice stays capped
 
