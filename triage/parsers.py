@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 from datetime import datetime
 
@@ -56,6 +57,7 @@ def parse_json(path: str) -> list[Alert]:
     if not isinstance(data, list):
         raise ValueError("expected a JSON array of alert objects")
 
+    origin = os.path.realpath(path)
     alerts: list[Alert] = []
     for i, obj in enumerate(data):
         if not isinstance(obj, dict):
@@ -71,7 +73,7 @@ def parse_json(path: str) -> list[Alert]:
                 src_ip=obj.get("src_ip", ""),
                 dst_ip=obj.get("dst_ip", ""),
                 raw=obj.get("raw", ""),
-                record=i,
+                record=(origin, i),
             ))
         except (KeyError, ValueError) as e:
             raise ValueError(f"bad alert at index {i}: {e}") from e
@@ -85,6 +87,7 @@ def parse_csv(path: str) -> list[Alert]:
     severity, technique_id, category, src_ip, dst_ip. Missing optional columns
     are tolerated.
     """
+    origin = os.path.realpath(path)
     alerts: list[Alert] = []
     with open(path, "r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
@@ -103,7 +106,7 @@ def parse_csv(path: str) -> list[Alert]:
                     category=row.get("category", "") or "",
                     src_ip=row.get("src_ip", "") or "",
                     dst_ip=row.get("dst_ip", "") or "",
-                    record=i,
+                    record=(origin, i),
                 ))
             except (KeyError, ValueError) as e:
                 raise ValueError(f"bad row {i + 2}: {e}") from e  # +2: header+0index
@@ -121,6 +124,26 @@ _MITRE_IN_METADATA = re.compile(r"mitre_technique_id\s*[:=]?\s*(T\d{4}(?:\.\d{3}
 _MITRE_IN_SIG = re.compile(r"\b(T\d{4})(?:\.\d{3})?\b")
 
 
+def eve_records(path: str):
+    """Yield (line, record) for each non-empty eve.json line, in order.
+
+    The one reader for eve.json, shared with sigma.read_records, so the
+    position of a record is the same for the alert parser and for Sigma.
+    """
+    with open(path, "r", encoding="utf-8") as f:
+        for n, line in enumerate(f, start=1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError as e:
+                raise ValueError(f"bad JSON on line {n}: {e}") from e
+            if not isinstance(ev, dict):
+                raise ValueError(f"bad record on line {n}: not a JSON object")
+            yield line, ev
+
+
 def parse_suricata_eve(path: str) -> list[Alert]:
     """Parse Suricata's eve.json (one JSON object per line).
 
@@ -129,45 +152,36 @@ def parse_suricata_eve(path: str) -> list[Alert]:
     technique id is read from the rule metadata when the rule carries one
     (ET Open and Sigma-derived rules do), otherwise from the signature text.
     """
+    origin = os.path.realpath(path)
     alerts: list[Alert] = []
-    pos = -1  # index among non-empty lines, the same one sigma.read_records uses
-    with open(path, "r", encoding="utf-8") as f:
-        for n, line in enumerate(f, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            pos += 1
-            try:
-                ev = json.loads(line)
-            except ValueError as e:
-                raise ValueError(f"bad JSON on line {n}: {e}") from e
-            if ev.get("event_type") != "alert":
-                continue
-            al = ev.get("alert", {})
-            meta = al.get("metadata") or {}
-            technique = ""
-            # metadata is usually {"mitre_technique_id": ["T1190"], ...}
-            for key in ("mitre_technique_id", "mitre_technique"):
-                v = meta.get(key)
-                if v:
-                    technique = v[0] if isinstance(v, list) else str(v)
-                    break
-            if not technique:
-                m = _MITRE_IN_METADATA.search(json.dumps(meta)) or _MITRE_IN_SIG.search(al.get("signature", ""))
-                technique = m.group(1) if m else ""
-            technique = technique.split(".")[0] if technique else ""  # sub-techniques roll up
-            alerts.append(Alert(
-                timestamp=_parse_ts(ev["timestamp"]),
-                source_host=ev.get("host") or ev.get("dest_ip", "unknown"),
-                signature=al.get("signature", "unknown signature"),
-                severity=_SURICATA_SEVERITY.get(int(al.get("severity", 3)), Severity.MEDIUM),
-                technique_id=technique,
-                category=al.get("category", ""),
-                src_ip=ev.get("src_ip", ""),
-                dst_ip=ev.get("dest_ip", ""),
-                raw=line[:500],
-                record=pos,
-            ))
+    for pos, (line, ev) in enumerate(eve_records(path)):
+        if ev.get("event_type") != "alert":
+            continue
+        al = ev.get("alert", {})
+        meta = al.get("metadata") or {}
+        technique = ""
+        # metadata is usually {"mitre_technique_id": ["T1190"], ...}
+        for key in ("mitre_technique_id", "mitre_technique"):
+            v = meta.get(key)
+            if v:
+                technique = v[0] if isinstance(v, list) else str(v)
+                break
+        if not technique:
+            m = _MITRE_IN_METADATA.search(json.dumps(meta)) or _MITRE_IN_SIG.search(al.get("signature", ""))
+            technique = m.group(1) if m else ""
+        technique = technique.split(".")[0] if technique else ""  # sub-techniques roll up
+        alerts.append(Alert(
+            timestamp=_parse_ts(ev["timestamp"]),
+            source_host=ev.get("host") or ev.get("dest_ip", "unknown"),
+            signature=al.get("signature", "unknown signature"),
+            severity=_SURICATA_SEVERITY.get(int(al.get("severity", 3)), Severity.MEDIUM),
+            technique_id=technique,
+            category=al.get("category", ""),
+            src_ip=ev.get("src_ip", ""),
+            dst_ip=ev.get("dest_ip", ""),
+            raw=line[:500],
+            record=(origin, pos),
+        ))
     return alerts
 
 

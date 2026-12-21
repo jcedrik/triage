@@ -125,8 +125,9 @@ would glue the whole estate into one incident.
 tactic, +2 per alert capped at 16. One rule learned from the benchmark: an
 incident made of a single signature in a single tactic is capped at 59
 (Medium) unless that alert is Critical. That is what separates a backup job
-from an intrusion. Two detections on the same input record (an IDS alert and
-a Sigma rule on one eve.json line) count as one signature here.
+from an intrusion. For that cap, two detections on the same input record (an
+IDS alert and a Sigma rule on one eve.json line) are one event, not two
+signatures.
 
 **MITRE mapping** covers 52 techniques across 13 of the 14 enterprise tactics
 (all but Resource Development), listed in [`docs/MITRE.md`](docs/MITRE.md). Tactics are sorted in kill-chain
@@ -199,11 +200,14 @@ Shipped rules, all written for this repo and MIT like the code
 | Credential Dumping Named By An Endpoint Sensor | triage | critical | T1003 |
 | Command And Control Beacon To An External Destination | triage | high | T1071 |
 
-A Sigma rule that matches a record which already raised an alert does not
-count as a second signature for the single-stage cap: one record is one
-event. On the eve sample the exfiltration incident stays at 59 (Medium) with
-the rules loaded; before this rule it went to 64. The benchmark tables above
-did not move.
+For the single-stage cap, a Sigma rule that matches a record which already
+raised an alert does not count as a second signature: one record is one event,
+and two records with the same detections are the same kind of event. Tactics
+and volume still count every alert. This is a downgrade on the eve sample:
+with the rules loaded, the exfiltration incident went from 64 (High) to 59
+(Medium), and it is a real attack step (see the runbook). No incident score
+in the benchmark changed, so the benchmark does not measure this rule either
+way.
 
 ## Into Sentinel
 
@@ -243,7 +247,7 @@ triage/
 rules/           Sigma rules: suricata/ for EVE, triage/ for JSON and CSV alerts
 bench/           labelled datasets, generator, evaluator, RESULTS.md
 docs/RUNBOOK.md  incident response with triage, NIST SP 800-61r3, one replayed incident
-tests/           101 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
+tests/           109 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 ```
 
 ## Next
@@ -253,10 +257,9 @@ tests/           101 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 - Correlate on technique chains, not only on host and source IP, to catch
   slow intrusions that stay under the time window.
 - Streaming mode for a live `eve.json`.
-- Two findings from the replay in [`docs/RUNBOOK.md`](docs/RUNBOOK.md): an
+- A finding from the replay in [`docs/RUNBOOK.md`](docs/RUNBOOK.md): an
   outbound EVE alert is filed under the external address (the `dest_ip`), so
-  exfiltration lands in its own incident; and a Sigma rule on an already
-  alerted record counts as a second signature.
+  exfiltration lands in its own incident, now at Medium.
 - Sigma correlation rules (`event_count`, `temporal`), which would express the
   multi-stage chains directly.
 

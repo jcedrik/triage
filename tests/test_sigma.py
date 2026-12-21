@@ -3,12 +3,13 @@ grammar, the rules that must be skipped instead of mis-evaluated, and the
 shipped rules firing on the repo samples."""
 
 import json
+from datetime import datetime
 
 import pytest
 
 from triage import cli, sigma
 from triage.correlator import Correlator
-from triage.models import Severity
+from triage.models import Alert, Severity
 from triage.parsers import load
 from triage.scorer import score_all
 from triage.sigma import SigmaError, parse_rule
@@ -448,84 +449,180 @@ def test_bench_rules_cannot_see_labels(tmp_path):
     assert res["sigma_matches"] == 0
 
 
-# ---- review follow-up: a Sigma hit on an already-alerted record is not a second signal ----
+
+# ---- one input record is one event for the single-stage cap ----
 
 _LONE_HIGH = {"timestamp": "2026-06-13T02:00:00", "host": "db-01",
               "signature": "Large outbound transfer", "severity": "high",
               "technique_id": "T1041", "src_ip": "10.0.0.9"}
-_SAME_TACTIC_RULE = """
-title: Outbound transfer from a database host
-id: 6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d10
+
+
+def _rule(title, rule_id, selection, logsource="{product: triage}", tag="attack.t1041"):
+    return f"""
+title: {title}
+id: {rule_id}
 status: test
-logsource: {product: triage}
+logsource: {logsource}
 detection:
-  sel: {host|startswith: db-}
+  sel: {selection}
   condition: sel
 level: high
-tags: [attack.exfiltration, attack.t1041]
+tags: [attack.exfiltration, {tag}]
 """
 
 
-def _score_with_rule(tmp_path, records):
-    src = tmp_path / "alerts.json"
-    src.write_text(json.dumps(records))
+_ANY_DB = _rule("Outbound transfer from a database host",
+                "6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d10", "{host|startswith: db-}")
+
+
+def _write(tmp_path, name, text):
+    p = tmp_path / name
+    p.write_text(text)
+    return str(p)
+
+
+def _rules(tmp_path, *texts):
     rd = tmp_path / "rules"
-    rd.mkdir()
-    (rd / "r.yml").write_text(_SAME_TACTIC_RULE)
+    rd.mkdir(exist_ok=True)
+    for n, t in enumerate(texts):
+        (rd / f"r{n}.yml").write_text(t)
     rs = sigma.load_rules(str(rd))
     assert rs.skipped == []
-    alerts = load(str(src))
-    source, recs = sigma.read_records(str(src))
-    hits = sigma.run(rs.rules, source, recs)
-    incidents = Correlator().correlate(alerts + [d.alert for d in hits])
+    return rs.rules
+
+
+def _score(alerts):
+    incidents = Correlator().correlate(alerts)
     score_all(incidents)
-    return incidents, hits
+    return incidents
+
+
+def _run(tmp_path, records, *rule_texts, origin=True):
+    src = _write(tmp_path, "alerts.json", json.dumps(records))
+    alerts = load(src)
+    source, recs = sigma.read_records(src)
+    hits = sigma.run(_rules(tmp_path, *rule_texts), source, recs, origin=src if origin else None)
+    return alerts, [d.alert for d in hits]
 
 
 def test_sigma_on_the_same_record_keeps_the_single_stage_cap(tmp_path):
-    incidents, hits = _score_with_rule(tmp_path, [_LONE_HIGH])
-    assert len(hits) == 1 and len(incidents) == 1
-    inc = incidents[0]
+    alerts, hits = _run(tmp_path, [_LONE_HIGH], _ANY_DB)
+    [inc] = _score(alerts + hits)
     assert len({a.signature for a in inc.alerts}) == 2  # two names, one event
     assert inc.risk_score == 59
     assert inc.severity == Severity.MEDIUM
 
 
-def test_sigma_on_a_second_record_still_counts(tmp_path):
-    quiet = dict(_LONE_HIGH, timestamp="2026-06-13T02:05:00",
-                 signature="Routine connection", severity="low")
-    incidents, hits = _score_with_rule(tmp_path, [_LONE_HIGH, quiet])
-    assert len(hits) == 2 and len(incidents) == 1
-    # Record 1 is now a separate event: its first signature differs from
-    # record 0's, so the incident is no longer single-signature.
-    assert incidents[0].risk_score > 59
+def test_without_an_origin_each_sigma_alert_is_its_own_event(tmp_path):
+    alerts, hits = _run(tmp_path, [_LONE_HIGH], _ANY_DB, origin=False)
+    [inc] = _score(alerts + hits)
+    assert inc.risk_score > 59  # the previous behaviour, kept for callers that opt out
+
+
+def test_alert_order_does_not_change_the_score(tmp_path):
+    alerts, hits = _run(tmp_path, [_LONE_HIGH], _ANY_DB)
+    [a] = _score(alerts + hits)
+    alerts, hits = _run(tmp_path, [_LONE_HIGH], _ANY_DB)
+    [b] = _score(hits + alerts)
+    assert a.risk_score == b.risk_score == 59
+
+
+def test_different_sigma_hits_on_two_records_are_two_events(tmp_path):
+    second = dict(_LONE_HIGH, timestamp="2026-06-13T02:05:00")
+    rule_a = _rule("Transfer A", "6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d11", "{timestamp: '2026-06-13T02:00:00'}")
+    rule_b = _rule("Transfer B", "6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d12", "{timestamp: '2026-06-13T02:05:00'}")
+    alerts, hits = _run(tmp_path, [_LONE_HIGH, second], rule_a, rule_b)
+    assert len(hits) == 2
+    [inc] = _score(alerts + hits)
+    assert inc.risk_score > 59  # same IDS signature, but each record has its own extra detection
+
+
+def test_same_signature_on_two_records_is_still_one_kind_of_event(tmp_path):
+    second = dict(_LONE_HIGH, timestamp="2026-06-13T02:05:00")
+    alerts, hits = _run(tmp_path, [_LONE_HIGH, second], _ANY_DB)
+    [inc] = _score(alerts + hits)
+    assert inc.risk_score == 59  # a backup job seen twice stays capped
+
+
+def test_sigma_on_a_record_without_an_ids_alert_lifts_the_cap(tmp_path):
+    lines = [
+        {"timestamp": "2026-06-13T02:00:00", "event_type": "alert", "dest_ip": "10.0.0.5",
+         "src_ip": "10.9.9.9", "alert": {"signature": "ET EXFIL transfer", "severity": 2,
+                                          "metadata": {"mitre_technique_id": ["T1041"]}}},
+        {"timestamp": "2026-06-13T02:00:30", "event_type": "http", "dest_ip": "10.0.0.5",
+         "src_ip": "10.9.9.9", "http": {"http_user_agent": "curl-exfil"}},
+    ]
+    src = _write(tmp_path, "eve.json", "\n".join(json.dumps(x) for x in lines) + "\n")
+    rule = _rule("Exfil user agent", "6f1c6a52-0a43-4d0e-9a55-3a5b9f7f1d13",
+                 "{http.http_user_agent|contains: exfil}", logsource="{product: suricata, service: http}")
+    alerts = load(src)
+    source, recs = sigma.read_records(src)
+    hits = [d.alert for d in sigma.run(_rules(tmp_path, rule), source, recs, origin=src)]
+    assert len(alerts) == 1 and len(hits) == 1
+    [inc] = _score(alerts + hits)
+    assert inc.risk_score > 59
+
+
+def test_same_position_in_two_files_is_two_records(tmp_path):
+    a = _write(tmp_path, "a.json", json.dumps([_LONE_HIGH]))
+    b = _write(tmp_path, "b.json", json.dumps([dict(_LONE_HIGH, timestamp="2026-06-13T02:03:00",
+                                                    signature="DNS tunnelling")]))
+    [inc] = _score(load(a) + load(b))
+    assert inc.risk_score > 59
+
+
+def test_alerts_without_a_record_count_by_signature():
+    base = dict(timestamp=datetime(2026, 6, 13, 2, 0), source_host="db-01",
+                severity=Severity.HIGH, technique_id="T1041")
+    [inc] = _score([Alert(signature="X", **base), Alert(signature="X", **base)])
+    assert inc.risk_score == 59
+    [inc] = _score([Alert(signature="X", **base), Alert(signature="Y", **base)])
+    assert inc.risk_score > 59
 
 
 def test_record_positions_line_up_for_eve(tmp_path):
     lines = [
         json.dumps({"timestamp": "2026-06-13T02:00:00", "event_type": "flow", "dest_ip": "10.0.0.5"}),
-        "",
+        "   ",
         json.dumps({"timestamp": "2026-06-13T02:00:01", "event_type": "alert", "dest_ip": "10.0.0.5",
                     "src_ip": "10.9.9.9", "alert": {"signature": "X", "severity": 2}}),
     ]
-    p = tmp_path / "eve.json"
-    p.write_text("\n".join(lines) + "\n")
-    [alert] = load(str(p))
-    _, recs = sigma.read_records(str(p))
-    assert alert.record == 1
-    assert recs[alert.record]["event_type"] == "alert"
+    p = _write(tmp_path, "eve.json", "\r\n".join(lines) + "\r\n")
+    [alert] = load(p)
+    _, recs = sigma.read_records(p)
+    assert alert.record[1] == 1
+    assert recs[alert.record[1]]["event_type"] == "alert"
+
+
+def test_record_positions_line_up_for_csv(tmp_path):
+    p = _write(tmp_path, "alerts.csv",
+               'timestamp,host,signature,severity\n'
+               '2026-06-13T02:00:00,db-01,"multi\nline",high\n'
+               '\n'
+               '2026-06-13T02:01:00,db-01,second,high\n')
+    alerts = load(p)
+    _, recs = sigma.read_records(p)
+    assert [a.record[1] for a in alerts] == [0, 1]
+    assert [recs[a.record[1]]["signature"] for a in alerts] == ["multi\nline", "second"]
 
 
 def test_record_is_not_in_the_report():
     [a, *_] = load("samples/alerts.json")
-    assert a.record == 0
+    assert a.record[1] == 0
     assert "record" not in a.to_dict()
 
 
 def test_json_array_with_a_non_object_is_rejected(tmp_path):
-    p = tmp_path / "bad.json"
-    p.write_text(json.dumps([_LONE_HIGH, "oops"]))
+    p = _write(tmp_path, "bad.json", json.dumps([_LONE_HIGH, "oops"]))
     with pytest.raises(ValueError, match="index 1: not a JSON object"):
-        load(str(p))
+        load(p)
     with pytest.raises(ValueError, match="index 1: not a JSON object"):
-        sigma.read_records(str(p))
+        sigma.read_records(p)
+
+
+def test_eve_line_that_is_not_an_object_is_rejected(tmp_path):
+    p = _write(tmp_path, "eve.json", "null\n")
+    with pytest.raises(ValueError, match="line 1: not a JSON object"):
+        load(p, fmt="suricata")
+    with pytest.raises(ValueError, match="line 1: not a JSON object"):
+        sigma.read_records(p, fmt="suricata")

@@ -113,6 +113,9 @@ triage - 9 alerts correlated into 3 incident(s)
    kill chain: Discovery
    window: 2026-06-13 09:02 to 09:02
      - Medium   ET SCAN NMAP -sS window 1024 [T1046]
+
+triage: JSON report written to report.json
+triage: KQL queries written to hunt.kql
 ```
 
 Exit code `1`: there is a Critical. Under the GV.PO-01 mapping above, on-call
@@ -205,22 +208,24 @@ incident filed under the attacker's address.
   the single-stage cap applies. It used to score 64 (High) only because the
   Sigma exfiltration rule matched the same record as the Suricata signature,
   and two signatures on one record lifted the cap. That was right for a
-  reason that is not about the attack, so the scorer now counts one record
-  once. What should lift this incident is action item 1: attributed to
-  `10.0.0.5`, the transfer joins INC-0002.
+  reason that is not about the attack, so for the signature part of the cap
+  the scorer now counts one record as one event (tactics and volume still
+  count every alert). The cost is that this real exfiltration step is now
+  Medium, reviewed daily instead of the same shift. What should lift it is
+  action item 1: attributed to `10.0.0.5`, the transfer joins INC-0002.
 - Nothing was blocked: every alert action is `allowed`. That is a Protect
   finding (the sensor is passive), not a triage one.
 
 **Contributing factors.** Host attribution was designed for inbound IDS
 alerts, which is what the original samples contained. Sigma alerts were added
-as independent alerts, and the scorer counts signatures, not records.
+as independent alerts, and the scorer counted signatures, not records.
 
 **Action items (ID.IM-03)**
 
 | # | Action | Measured by |
 |---|---|---|
 | 1 | Attribute outbound EVE alerts (internal source, external destination) to the internal host | the replay above produces one incident for the intrusion |
-| 2 | Done: a Sigma alert on an already alerted record no longer counts as a second signature for the single-stage cap | `bench/evaluate.py --sigma rules`: week and month unchanged before and after (recall 100 %, false-positive rate 0 %, precision@10 100 %); INC-0003 here goes from 64 to 59 |
+| 2 | Done: a Sigma alert on an already alerted record no longer counts as a second signature for the single-stage cap | INC-0003 in this replay goes from 64 (High) to 59 (Medium). `bench/evaluate.py --sigma rules` cannot see the change: no incident score moves on week or month |
 | 3 | Check `10.0.9.9` against the scanner inventory and add a `filter_optional_` search if it is authorised | INC-0001 no longer appears |
 
 Items 1 and 2 change the scorer or the parser, so each gets its own change
