@@ -18,10 +18,17 @@ jobs:
       - run: ruff check triage tests bench
 
   test:
-    runs-on: ubuntu-latest
+    # ubuntu-latest is now Ubuntu 26.04, which has no Python 3.9 build in
+    # actions/setup-python, so only the 3.9 job runs on 24.04; the others stay
+    # on the latest image. Remove the include (and 3.9) when requires-python
+    # drops 3.9, or before GitHub retires the ubuntu-24.04 runner.
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     strategy:
       matrix:
         python-version: ["3.9", "3.11", "3.13"]
+        include:
+          - python-version: "3.9"
+            os: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
