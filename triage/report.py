@@ -58,8 +58,9 @@ def render_terminal(incidents: list[Incident], total_alerts: int) -> str:
         # show the top alerts in the incident
         for a in sorted(inc.alerts, key=lambda x: x.severity, reverse=True)[:3]:
             tech = f" [{a.technique_id}]" if a.technique_id else ""
+            via = " (sigma)" if a.sigma else ""
             lines.append(
-                f"     - {a.severity.label():8s} {a.signature}{tech}")
+                f"     - {a.severity.label():8s} {a.signature}{tech}{via}")
         if len(inc.alerts) > 3:
             lines.append(f"     ... and {len(inc.alerts) - 3} more")
         lines.append("")
@@ -109,7 +110,8 @@ def render_html(incidents: list[Incident], total_alerts: int) -> str:
         alert_items = "".join(
             f"<li><span class='sev {sev_class[a.severity]}'>"
             f"{a.severity.label()}</span> {_esc(a.signature)}"
-            f"{(' [' + a.technique_id + ']') if a.technique_id else ''}</li>"
+            f"{(' [' + a.technique_id + ']') if a.technique_id else ''}"
+            f"{' (sigma)' if a.sigma else ''}</li>"
             for a in sorted(inc.alerts, key=lambda x: x.severity, reverse=True))
         rows += f"""
         <div class="incident {sev_class[inc.severity]}">

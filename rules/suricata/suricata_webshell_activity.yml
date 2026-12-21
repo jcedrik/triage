@@ -1,0 +1,27 @@
+title: Web Shell Activity Detected By Suricata
+id: 971127b5-a9fb-4a0f-955a-e9664853a0e1
+status: experimental
+description: |
+    A Suricata alert names a web shell in its signature or tags the ATT&CK
+    sub-technique for web shells in its rule metadata (ET Open rules carry
+    mitre_technique_id). A web shell on a server is an attacker with a
+    foothold, not an attempt.
+references:
+    - https://attack.mitre.org/techniques/T1505/003/
+author: Jean-Cedrik Dorelas
+date: 2026-12-21
+tags:
+    - attack.persistence
+    - attack.t1505.003
+logsource:
+    product: suricata
+    service: alert
+detection:
+    selection_signature:
+        alert.signature|contains: 'webshell'
+    selection_metadata:
+        alert.metadata.mitre_technique_id: 'T1505.003'
+    condition: 1 of selection_*
+falsepositives:
+    - Authorised web application penetration tests
+level: critical

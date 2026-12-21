@@ -1,0 +1,33 @@
+title: Exfiltration Alert On Traffic Leaving The Internal Network
+id: 50488d19-ab74-4a9b-978c-dfc59b388bfc
+status: experimental
+description: |
+    An ET EXFIL signature fired on traffic that starts on an internal address
+    and ends on an external one. The same signature between two internal
+    hosts is usually a backup or a sync job.
+references:
+    - https://attack.mitre.org/techniques/T1041/
+author: Jean-Cedrik Dorelas
+date: 2026-12-21
+tags:
+    - attack.exfiltration
+    - attack.t1041
+logsource:
+    product: suricata
+    service: alert
+detection:
+    selection:
+        alert.signature|startswith: 'ET EXFIL '
+        src_ip|cidr:
+            - '10.0.0.0/8'
+            - '172.16.0.0/12'
+            - '192.168.0.0/16'
+    filter_main_internal_destination:
+        dest_ip|cidr:
+            - '10.0.0.0/8'
+            - '172.16.0.0/12'
+            - '192.168.0.0/16'
+    condition: selection and not filter_main_internal_destination
+falsepositives:
+    - Backups or file sync to an external provider; add the destination in a filter_optional_ search
+level: high

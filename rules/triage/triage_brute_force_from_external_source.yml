@@ -1,0 +1,32 @@
+title: Brute Force From An External Source
+id: 31acb2ed-536e-4788-b01a-c091338bfe8b
+status: experimental
+description: |
+    A brute force alert whose source is a public address. The same alert from
+    an internal address is most often a client with a stale password, which
+    is the benign pattern the triage benchmark is built around.
+references:
+    - https://attack.mitre.org/techniques/T1110/
+author: Jean-Cedrik Dorelas
+date: 2026-12-21
+tags:
+    - attack.credential-access
+    - attack.t1110
+logsource:
+    product: triage
+detection:
+    selection:
+        signature|contains: 'brute force'
+    filter_main_internal_source:
+        src_ip|cidr:
+            - '10.0.0.0/8'
+            - '172.16.0.0/12'
+            - '192.168.0.0/16'
+    filter_main_source_empty:
+        src_ip: ''
+    filter_main_source_null:
+        src_ip: null
+    condition: selection and not 1 of filter_main_*
+falsepositives:
+    - Internet-facing SSH always draws some guessing; tune the level to your exposure
+level: medium

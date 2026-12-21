@@ -166,6 +166,17 @@ def parse_suricata_eve(path: str) -> list[Alert]:
 
 def load(path: str, fmt: str = "auto") -> list[Alert]:
     """Dispatch on --format, or sniff the file when fmt is "auto"."""
+    fmt = detect_format(path, fmt)
+    if fmt == "json":
+        return parse_json(path)
+    if fmt == "csv":
+        return parse_csv(path)
+    return parse_suricata_eve(path)
+
+
+def detect_format(path: str, fmt: str = "auto") -> str:
+    """Resolve "auto" to json, csv or suricata by sniffing the file. Shared by
+    the alert parsers and the Sigma engine so both read a file the same way."""
     if fmt == "auto":
         if path.endswith(".csv"):
             fmt = "csv"
@@ -177,10 +188,6 @@ def load(path: str, fmt: str = "auto") -> list[Alert]:
             fmt = "suricata" if head.startswith("{") and '"event_type"' in head else "json"
         else:
             raise ValueError("unsupported input; use .json, .csv or Suricata eve.json (or pass --format)")
-    if fmt == "json":
-        return parse_json(path)
-    if fmt == "csv":
-        return parse_csv(path)
-    if fmt == "suricata":
-        return parse_suricata_eve(path)
-    raise ValueError(f"unknown format: {fmt}")
+    if fmt not in ("json", "csv", "suricata"):
+        raise ValueError(f"unknown format: {fmt}")
+    return fmt
