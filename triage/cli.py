@@ -64,10 +64,12 @@ def _run_sigma(args, alerts) -> int:
     detections = sigma.run(rules, source, records)
     alerts.extend(d.alert for d in detections)
     applicable = sum(1 for r in rules if r.applies_to(source))
+    fired = len({d.rule.path for d in detections})
     print(f"triage: sigma: {len(ruleset.rules)} rules loaded, {len(ruleset.skipped)} skipped, "
           f"{len(ruleset.rules) - len(rules)} below --sigma-min-level; "
           f"{applicable} apply to {source} input; "
-          f"{len(detections)} matches from {len({d.rule.path for d in detections})} rules",
+          f"{len(detections)} {'match' if len(detections) == 1 else 'matches'} "
+          f"from {fired} {'rule' if fired == 1 else 'rules'}",
           file=sys.stderr)
     return len(detections)
 

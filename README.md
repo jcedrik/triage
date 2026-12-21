@@ -105,8 +105,8 @@ datasets carry their labels in the same file.
 
 **CSV** with the same fields as columns.
 
-**Suricata `eve.json`**: newline-delimited, only `event_type: alert` is
-read. Severity 1 to 4 maps to Critical to Low. The ATT&CK id is taken from
+**Suricata `eve.json`**: newline-delimited, only `event_type: alert`
+records become alerts (Sigma rules see every record, see below). Severity 1 to 4 maps to Critical to Low. The ATT&CK id is taken from
 the rule metadata (`mitre_technique_id`, which ET Open rules carry) or, failing
 that, from a `T1234` token in the signature. Sub-techniques roll up to the
 parent. The attacked host is `dest_ip` unless the record has a `host` field.
