@@ -2,7 +2,7 @@
 
 Techniques triage knows how to place on the kill chain, grouped by tactic in ATT&CK order. Alerts with any other technique id are still correlated and scored; they just do not contribute a tactic. Sub-techniques (T1059.001) roll up to their parent.
 
-**51 techniques across 13 tactics.**
+**52 techniques across 13 tactics.**
 
 
 ## Reconnaissance
@@ -120,6 +120,7 @@ Techniques triage knows how to place on the kill chain, grouped by tactic in ATT
 | [T1489](https://attack.mitre.org/techniques/T1489/) | Service Stop |
 | [T1490](https://attack.mitre.org/techniques/T1490/) | Inhibit System Recovery |
 | [T1498](https://attack.mitre.org/techniques/T1498/) | Network Denial of Service |
+| [T1499](https://attack.mitre.org/techniques/T1499/) | Endpoint Denial of Service |
 
 ## How the tactic count feeds the score
 

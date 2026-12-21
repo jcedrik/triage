@@ -48,7 +48,7 @@ def evaluate(path: str, window: int, pivot: bool, k: int = 10, sigma_path: str =
         source, records = sigma.read_records(path, fmt="json")
         # Rules must not see the ground truth that rides along in the file.
         blind = [{k: v for k, v in r.items() if k not in ("label", "campaign")} for r in records]
-        detections = sigma.run(ruleset.rules, source, blind)
+        detections = sigma.run(ruleset.rules, source, blind, origin=path)
         for d in detections:
             sigma_label[id(d.alert)] = (records[d.index]["label"], records[d.index].get("campaign", ""))
             alerts.append(d.alert)

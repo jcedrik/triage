@@ -11,7 +11,7 @@ from __future__ import annotations
 import enum
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Tuple
 
 
 class Severity(enum.IntEnum):
@@ -51,6 +51,14 @@ class Alert:
     # Set when the alert comes from a Sigma rule match: rule_id, title,
     # level, tags, file. None for alerts read from the input itself.
     sigma: Optional[dict] = None
+    # The input record this alert was read from or matched on: the file's
+    # real path and the record's position in it (array index, CSV row, or
+    # non-empty eve.json line). Lets the scorer tell a second detection on
+    # the same record from a second event. Not part of the report; None when
+    # unknown (alerts built in code, Sigma run without an origin). The file
+    # is read once by the parser and once for Sigma, so it must not change
+    # in between (a live eve.json being rotated, say).
+    record: Optional[Tuple[str, int]] = field(default=None, compare=False)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -58,6 +66,7 @@ class Alert:
         d["severity"] = self.severity.label()
         if self.sigma is None:
             del d["sigma"]  # keep the report shape unchanged for input alerts
+        del d["record"]  # internal bookkeeping, not a report field
         return d
 
 

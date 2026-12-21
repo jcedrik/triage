@@ -103,7 +103,7 @@ triage - 9 alerts correlated into 3 incident(s)
      - Critical Web Shell Activity Detected By Suricata [T1505] (sigma)
      ... and 3 more
 
-[HIGH] INC-0003  host=203.0.113.9  risk=64/100  alerts=2
+[MEDIUM] INC-0003  host=203.0.113.9  risk=59/100  alerts=2
    kill chain: Exfiltration
    window: 2026-06-13 02:25 to 02:25
      - High     ET EXFIL Large outbound transfer to rare host T1041 [T1041]
@@ -113,11 +113,14 @@ triage - 9 alerts correlated into 3 incident(s)
    kill chain: Discovery
    window: 2026-06-13 09:02 to 09:02
      - Medium   ET SCAN NMAP -sS window 1024 [T1046]
+
+triage: JSON report written to report.json
+triage: KQL queries written to hunt.kql
 ```
 
 Exit code `1`: there is a Critical. Under the GV.PO-01 mapping above, on-call
-is paged for INC-0002 and INC-0003 is opened in the same shift (DE.AE-08).
-INC-0001 waits for the daily review.
+is paged for INC-0002 (DE.AE-08). INC-0003 and INC-0001 are Medium and would
+wait for the daily review; scoping INC-0002 reaches INC-0003 first (below).
 
 ### Respond: triage and validate (RS.MA-02, RS.MA-03)
 
@@ -181,8 +184,8 @@ below is written (RC.RP-06).
 **Summary.** An external host scanned a web server reachable from the
 internet, ran sqlmap against a SQL injection, installed a web shell and sent a large transfer to
 itself, all within 11 minutes. triage ranked the intrusion first with a score
-of 100 and paged on it. The exfiltration step came out as a separate incident
-filed under the attacker's address.
+of 100 and paged on it. The exfiltration step came out as a separate Medium
+incident filed under the attacker's address.
 
 **What went well**
 
@@ -201,25 +204,29 @@ filed under the attacker's address.
   source address and never on internal ones, and here the source is the
   internal web server. The Sentinel query for INC-0003 has the same problem:
   it looks for `203.0.113.9` as the compromised entity.
-- INC-0003 scored 64 (High) only because the Sigma exfiltration rule matched
-  the same record as the Suricata signature. Two signatures on one record lift
-  the single-stage cap. The result was right this time, for a reason that is
-  not about the attack.
+- INC-0003 scores 59 (Medium): one exfiltration signature in one tactic, so
+  the single-stage cap applies. It used to score 64 (High) only because the
+  Sigma exfiltration rule matched the same record as the Suricata signature,
+  and two signatures on one record lifted the cap. That was right for a
+  reason that is not about the attack, so a Sigma match on a record that
+  already raised an alert no longer counts as a second signature for the cap
+  (tactics and volume still count every alert). The cost is that this real exfiltration step is now
+  Medium, reviewed daily instead of the same shift. What should lift it is
+  action item 1: attributed to `10.0.0.5`, the transfer joins INC-0002.
 - Nothing was blocked: every alert action is `allowed`. That is a Protect
   finding (the sensor is passive), not a triage one.
 
 **Contributing factors.** Host attribution was designed for inbound IDS
 alerts, which is what the original samples contained. Sigma alerts were added
-as independent alerts, and the scorer counts signatures, not records.
+as independent alerts, and the scorer counted signatures, not records.
 
 **Action items (ID.IM-03)**
 
 | # | Action | Measured by |
 |---|---|---|
 | 1 | Attribute outbound EVE alerts (internal source, external destination) to the internal host | the replay above produces one incident for the intrusion |
-| 2 | Decide whether a Sigma alert on an already alerted record should count as a second signature for the single-stage cap | `bench/evaluate.py --sigma rules`, false-positive rate and recall before and after |
+| 2 | Done: a Sigma alert on an already alerted record no longer counts as a second signature for the single-stage cap | INC-0003 in this replay goes from 64 (High) to 59 (Medium). `bench/evaluate.py --sigma rules` cannot see the change: no incident score moves on week or month |
 | 3 | Check `10.0.9.9` against the scanner inventory and add a `filter_optional_` search if it is authorised | INC-0001 no longer appears |
 
 Items 1 and 2 change the scorer or the parser, so each gets its own change
-with the benchmark numbers before and after. Neither is done in the change
-that added this runbook.
+with the benchmark numbers before and after. Item 2 is done; item 1 is not.

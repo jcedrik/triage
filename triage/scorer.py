@@ -62,15 +62,34 @@ def score_incident(inc: Incident) -> None:
     score += volume_bonus
 
     # Single-stage dampening. A lone HIGH alert with no second tactic and no
-    # second signature is, on the labelled benchmark, a backup job or a
-    # scanner far more often than an intrusion. Cap it just below HIGH so it
-    # is still visible but does not page anyone. A lone CRITICAL still does.
-    distinct_sigs = len({a.signature for a in inc.alerts})
-    if worst < Severity.CRITICAL and distinct_tactics <= 1 and distinct_sigs == 1:
+    # second signature (see _distinct_signatures) is, on the labelled
+    # benchmark, a backup job or a scanner far more often than an intrusion.
+    # Cap it just below HIGH so it is still visible but does not page anyone.
+    # A lone CRITICAL still does.
+    if worst < Severity.CRITICAL and distinct_tactics <= 1 and _distinct_signatures(inc) == 1:
         score = min(score, _SINGLE_STAGE_CAP)
 
     inc.risk_score = min(score, 100)
     inc.severity = _severity_from_score(inc.risk_score)
+
+
+def _distinct_signatures(inc: Incident) -> int:
+    """Distinct signatures, for the single-stage cap.
+
+    A Sigma alert on an input record that already raised an alert of its own
+    (an IDS alert and a Sigma rule on the same eve.json line) is the same
+    event seen again, so its signature is not counted. Every other alert
+    counts: input alerts, Sigma alerts on records that raised nothing (a
+    flow or http line), and alerts with no record (built in code, or a Sigma
+    run without an origin).
+
+    So more Sigma matches can never lower the count, and the count does not
+    depend on the order of the alerts. Tactics and volume still count every
+    alert: a Sigma rule that adds a second tactic to a record lifts the cap.
+    """
+    alerted = {a.record for a in inc.alerts if a.sigma is None and a.record is not None}
+    return len({a.signature for a in inc.alerts
+                if not (a.sigma is not None and a.record in alerted)})
 
 
 def _severity_from_score(score: int) -> Severity:

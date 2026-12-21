@@ -48,7 +48,7 @@ from typing import Any, Callable, Optional
 
 from . import mitre
 from .models import Alert, Severity
-from .parsers import _parse_ts, detect_format
+from .parsers import _parse_ts, detect_format, eve_records
 
 # Sigma level -> triage severity. The two scales line up one to one.
 LEVELS: dict[str, Severity] = {
@@ -703,21 +703,15 @@ def read_records(path: str, fmt: str = "auto") -> tuple[str, list[dict]]:
             data = json.load(f)
         if not isinstance(data, list):
             raise ValueError("expected a JSON array of alert objects")
-        return "triage", [r for r in data if isinstance(r, dict)]
+        # Same check as parsers.parse_json, so record i here is alert i there.
+        for i, r in enumerate(data):
+            if not isinstance(r, dict):
+                raise ValueError(f"bad alert at index {i}: not a JSON object")
+        return "triage", data
     if fmt == "csv":
         with open(path, "r", encoding="utf-8", newline="") as f:
             return "triage", list(csv.DictReader(f))
-    records = []
-    with open(path, "r", encoding="utf-8") as f:
-        for n, line in enumerate(f, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                records.append(json.loads(line))
-            except ValueError as e:
-                raise ValueError(f"bad JSON on line {n}: {e}") from e
-    return "suricata", records
+    return "suricata", [ev for _, ev in eve_records(path)]
 
 
 @dataclass
@@ -727,14 +721,25 @@ class Detection:
     alert: Alert
 
 
-def run(rules: list[Rule], source: str, records: list[dict]) -> list[Detection]:
-    """Evaluate every applicable rule on every record, in input order."""
+def run(rules: list[Rule], source: str, records: list[dict],
+        origin: Optional[str] = None) -> list[Detection]:
+    """Evaluate every applicable rule on every record, in input order.
+
+    origin is the path the records were read from (the one given to
+    read_records). With it, each Sigma alert points at its input record, so
+    the scorer can tell it apart from a second event; without it, each Sigma
+    alert counts as its own event, as before.
+    """
     active = [r for r in rules if r.applies_to(source)]
+    real = os.path.realpath(origin) if origin else None
     out = []
     for i, rec in enumerate(records):
         for rule in active:
             if rule.matches(rec):
-                out.append(Detection(i, rule, to_alert(rule, rec, source)))
+                alert = to_alert(rule, rec, source)
+                if real is not None:
+                    alert.record = (real, i)
+                out.append(Detection(i, rule, alert))
     return out
 
 

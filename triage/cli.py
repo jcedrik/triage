@@ -61,7 +61,7 @@ def _run_sigma(args, alerts) -> int:
     floor = sigma.LEVELS[args.sigma_min_level]
     rules = [r for r in ruleset.rules if r.severity >= floor]
     source, records = sigma.read_records(args.input, fmt=args.format)
-    detections = sigma.run(rules, source, records)
+    detections = sigma.run(rules, source, records, origin=args.input)
     alerts.extend(d.alert for d in detections)
     applicable = sum(1 for r in rules if r.applies_to(source))
     fired = len({d.rule.path for d in detections})
