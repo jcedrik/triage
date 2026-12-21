@@ -450,7 +450,7 @@ def test_bench_rules_cannot_see_labels(tmp_path):
 
 
 
-# ---- one input record is one event for the single-stage cap ----
+# ---- a Sigma match on an already alerted record adds no signature for the single-stage cap ----
 
 _LONE_HIGH = {"timestamp": "2026-06-13T02:00:00", "host": "db-01",
               "signature": "Large outbound transfer", "severity": "high",

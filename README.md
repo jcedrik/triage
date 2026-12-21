@@ -125,8 +125,9 @@ would glue the whole estate into one incident.
 tactic, +2 per alert capped at 16. One rule learned from the benchmark: an
 incident made of a single signature in a single tactic is capped at 59
 (Medium) unless that alert is Critical. That is what separates a backup job
-from an intrusion. For that cap, two detections on the same input record (an
-IDS alert and a Sigma rule on one eve.json line) are one signature, not two.
+from an intrusion. For that cap, a Sigma match on a record that already raised
+an alert of its own (an IDS alert and a Sigma rule on one eve.json line) does
+not count as a second signature; details under Sigma rules below.
 
 **MITRE mapping** covers 52 techniques across 13 of the 14 enterprise tactics
 (all but Resource Development), listed in [`docs/MITRE.md`](docs/MITRE.md). Tactics are sorted in kill-chain
@@ -204,7 +205,9 @@ raised an alert of its own does not count as a second signature, however many
 such rules match. A Sigma match on a record that raised nothing (a flow or
 http line) does count, so more matches can never lower a score. Tactics and
 volume still count every alert, so a Sigma rule that tags another tactic
-still lifts the cap. This is a downgrade on the eve sample:
+still lifts the cap. On JSON or CSV input every record is already an alert,
+so a `product: triage` rule can lift the cap only by adding a tactic. This is a
+downgrade on the eve sample:
 with the rules loaded, the exfiltration incident went from 64 (High) to 59
 (Medium), and it is a real attack step (see the runbook). No incident score
 in the benchmark changed, so the benchmark does not measure this rule either
