@@ -8,10 +8,11 @@
 A SOC alert correlation engine. Takes a pile of IDS and endpoint alerts,
 collapses them into a short list of incidents, scores each one 0 to 100, maps
 it onto the MITRE ATT&CK kill chain, and hands you the one you should open
-first.
+first. It also runs [Sigma](https://github.com/SigmaHQ/sigma) rules, the open
+detection format SOC teams share, on the same input.
 
 ```
-triage eve.json --pivot-src-ip --html dashboard.html --kql hunt.kql
+triage eve.json --sigma rules --pivot-src-ip --html dashboard.html --kql hunt.kql
 ```
 
 ```mermaid
@@ -19,6 +20,10 @@ flowchart LR
     S1[triage JSON] --> P[Parsers]
     S2[CSV export] --> P
     S3[Suricata eve.json] --> P
+    S1 --> SG
+    S2 --> SG
+    S3 --> SG[Sigma engine<br/>rules/*.yml, every EVE record]
+    SG --> C
     P --> C[Correlator<br/>host + time window]
     C --> C2[Pivot on external src_ip<br/>cross-host campaigns]
     C2 --> SC[Scorer<br/>worst alert + tactic span + volume<br/>single-stage cap]
@@ -48,6 +53,18 @@ Before the single-stage cap it was 10.9 %: every nightly backup job looked like
 exfiltration. The benchmark runs in CI and fails the build if recall drops or
 the false-positive rate climbs above 5 %.
 
+With the shipped Sigma rules on top (`--sigma rules`, same datasets, pivot on):
+
+| Dataset | Alerts with Sigma | Sigma matches | Matches on benign alerts | Campaign recall | False-positive rate | Precision@10 |
+|---|---:|---:|---:|---:|---:|---:|
+| one week | 481 | 15 | 0 | 100 % | 0 % | 100 % |
+| one month | 1,946 | 47 | 0 | 100 % | 0 % | 100 % |
+
+The brute force rule shows why Sigma filters matter: without its
+`filter_main_internal_source` it matches 85 alerts on the week, 79 of them
+benign (the misconfigured internal clients). With the filter: 6 matches, 0
+benign. CI runs the same gate with the rules loaded.
+
 The data is synthetic and the generator is small, so read these as a
 regression gate, not as production detection rates. Next step is feeding
 real Atomic Red Team runs through Suricata into the engine, which is why the
@@ -56,9 +73,11 @@ EVE parser exists.
 ## Install and run
 
 ```bash
-pip install -e .
+pip install -e .                                 # core: no third-party dependency
+pip install -e ".[sigma]"                        # adds PyYAML, only needed for --sigma
 triage samples/alerts.json                       # 8 alerts -> 3 incidents, the real one at 100
 triage samples/eve.json                          # Suricata, auto-detected
+triage samples/eve.json --sigma rules            # + 4 Sigma detections, one on an http record
 triage alerts.json --pivot-src-ip                # merge cross-host activity from one attacker
 triage alerts.json --html dash.html --json out.json --kql hunt.kql
 ```
@@ -71,6 +90,8 @@ triage alerts.json --html dash.html --json out.json --kql hunt.kql
 | `--json FILE` | | machine-readable report |
 | `--html FILE` | | self-contained dashboard |
 | `--kql FILE` | | one Microsoft Sentinel hunting query per incident |
+| `--sigma PATH` | | run the Sigma rules in a file or directory; each match is an alert |
+| `--sigma-min-level` | informational | only load rules at or above this Sigma level |
 | `--quiet` | | no terminal summary |
 
 Exit code `1` when any incident is Critical, so it gates a pipeline.
@@ -111,6 +132,69 @@ listed in [`docs/MITRE.md`](docs/MITRE.md). Tactics are sorted in kill-chain
 order so the report reads as a story: Initial Access, Execution, Credential
 Access, Exfiltration.
 
+## Sigma rules
+
+`--sigma PATH` loads every `.yml` under PATH and runs it on the input, the way
+[Chainsaw](https://github.com/WithSecureLabs/chainsaw) and
+[Hayabusa](https://github.com/Yamato-Security/hayabusa) run Sigma on event
+logs: rules are evaluated in place, nothing is converted to a SIEM query
+first. On a Suricata file the rules see every EVE record (`http`, `dns`,
+`flow`, ...), not only the `alert` ones, so a rule can catch what no IDS
+signature fired on.
+
+A match becomes an ordinary alert: the rule `title` is the signature, the
+`level` is the severity (informational to critical map one to one), and the
+first `attack.tXXXX` tag is the technique (sub-techniques roll up). It then
+goes through the same correlation, scoring and ATT&CK mapping as every other
+alert. The JSON report keeps the rule `id`, `level`, `tags` and file on the
+alert, and the terminal marks it `(sigma)`.
+
+Supported subset (Sigma specification 2.1.0):
+
+| Part | Supported |
+|---|---|
+| Detection | maps (AND), lists of values and lists of maps (OR), keyword lists, the `'\|all'` keyword map, `''` and `null` |
+| Values | `*` and `?` wildcards, backslash escapes, case-insensitive by default |
+| Modifiers | `contains`, `startswith`, `endswith`, `all`, `re` (+ `i`, `m`, `s`), `cidr`, `exists`, `cased` |
+| Condition | `and`, `or`, `not`, parentheses, `1 of x*`, `all of x*`, `1 of them`, `all of them`, a list of conditions |
+| Logsource | `product: triage` (JSON and CSV alerts), `product: suricata`, optionally with `service: <event_type>` |
+
+Fields are the input's own names; nested EVE fields use a dotted path
+(`alert.signature`, `http.http_user_agent`). A list value matches when any of
+its items does. `re` is a case-sensitive search, as in the specification.
+
+Everything else is reported on stderr and the rule is skipped, never
+half-evaluated: other modifiers (`base64`, `base64offset`, `windash`, `utf16*`,
+`gt`/`lt`, `neq`, `fieldref`, `expand`, time modifiers), aggregations (`|` in
+the condition, `timeframe`), correlation rules, multi-document collections,
+other logsources, a missing `level`, and rules with status `deprecated` or
+`unsupported` (Hayabusa does not load those by default either).
+
+```
+$ triage samples/eve.json --sigma rules --quiet
+triage: sigma: 7 rules loaded, 0 skipped, 0 below --sigma-min-level; 4 apply to suricata input; 4 matches from 4 rules
+```
+
+Shipped rules, all written for this repo and MIT like the code
+([`rules/`](rules/)):
+
+| Rule | Logsource | Level | ATT&CK |
+|---|---|---|---|
+| Web Application Attack Allowed From An External Source | suricata / alert | high | T1190 |
+| Web Shell Activity Detected By Suricata | suricata / alert | critical | T1505.003 |
+| Exfiltration Alert On Traffic Leaving The Internal Network | suricata / alert | high | T1041 |
+| Offensive Tool User Agent In Suricata HTTP Logs | suricata / http | high | T1190 |
+| Brute Force From An External Source | triage | medium | T1110 |
+| Credential Dumping Named By An Endpoint Sensor | triage | critical | T1003 |
+| Command And Control Beacon To An External Destination | triage | high | T1071 |
+
+One thing to know before you write rules: a Sigma rule that matches a record
+which already raised an alert adds a second signature to the incident, and the
+single-stage cap only applies to one-signature incidents. On the eve sample
+that is what moves the exfiltration incident from 59 to 64. The benchmark
+table above is the check that the shipped rules do not do this to benign
+noise; run it on yours.
+
 ## Into Sentinel
 
 `--kql` writes one hunting query per incident against the `SecurityAlert`
@@ -124,6 +208,9 @@ incident in the SIEM. Adjust the table name for your connector.
 python bench/generate_dataset.py --days 7 --seed 42 --out bench/data/week.json
 python bench/evaluate.py bench/data/week.json --pivot-src-ip
 ```
+
+Add `--sigma rules` to `evaluate.py` to measure a rule set on the same
+labels; a Sigma alert inherits the label of the record it matched.
 
 `generate_dataset.py` draws from four attack chains and four benign noise
 patterns (authorised scanner, flapping signature, misconfigured client,
@@ -141,9 +228,12 @@ triage/
   scorer.py      risk score and severity
   mitre.py       technique -> tactic
   report.py      terminal, JSON, HTML, KQL
+  sigma.py       Sigma loader, condition parser, matcher
   cli.py
+rules/           Sigma rules: suricata/ for EVE, triage/ for JSON and CSV alerts
 bench/           labelled datasets, generator, evaluator, RESULTS.md
-tests/           20 tests: correlation, pivot, scoring cap, parsers, KQL
+docs/RUNBOOK.md  incident response with triage, NIST SP 800-61r3, one replayed incident
+tests/           85 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 ```
 
 ## Next
@@ -153,6 +243,12 @@ tests/           20 tests: correlation, pivot, scoring cap, parsers, KQL
 - Correlate on technique chains, not only on host and source IP, to catch
   slow intrusions that stay under the time window.
 - Streaming mode for a live `eve.json`.
+- Two findings from the replay in [`docs/RUNBOOK.md`](docs/RUNBOOK.md): an
+  outbound EVE alert is filed under the external address (the `dest_ip`), so
+  exfiltration lands in its own incident; and a Sigma rule on an already
+  alerted record counts as a second signature.
+- Sigma correlation rules (`event_count`, `temporal`), which would express the
+  multi-stage chains directly.
 
 ## License
 
