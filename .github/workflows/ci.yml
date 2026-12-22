@@ -37,6 +37,31 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: python -m pytest tests/ -v
 
+  # The hunts on every PowerShell they claim to support. TRIAGE_PWSH makes a
+  # missing PowerShell a failure; without it the tests would skip. On Windows
+  # the last step also reads real event logs, with events the job creates.
+  hunts:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, powershell: pwsh}
+          - {os: windows-latest, powershell: pwsh}
+          - {os: windows-latest, powershell: powershell}
+    env:
+      TRIAGE_PWSH: ${{ matrix.powershell }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest tests/test_hunt.py -v
+      - name: Real Windows logs, exported and hunted
+        if: runner.os == 'Windows'
+        run: ${{ matrix.powershell }} -NoProfile -ExecutionPolicy Bypass -File tests/windows_end_to_end.ps1
+
   # The core must install and run with no extras: PyYAML is only for --sigma.
   core:
     runs-on: ubuntu-latest
