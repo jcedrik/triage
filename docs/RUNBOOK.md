@@ -147,8 +147,9 @@ isolate the internal one.
 `--pivot-src-ip` found no other host that `203.0.113.9` attacked or that sent
 data to it in this file. The next check is the rest of the estate, over a wider
 window. The INC-0002 query is about one host and filters on the source
-address, so replace both filters (`CompromisedEntity` and `SrcIp`) with one
-that finds the address in either direction:
+address and on the techniques already seen, so remove those three filters
+(`CompromisedEntity`, `SrcIp` and `Techniques`) and look for the address in
+either direction:
 
 ```
 | where ExtendedProperties has "203.0.113.9"

@@ -26,11 +26,20 @@ def side(ip: str) -> str:
     return "internal" if any(addr in n for n in INTERNAL) else "external"
 
 
+def _is_one_machine(ip: str) -> bool:
+    """False for multicast, broadcast and 0.0.0.0: an address many hosts talk
+    to without having anything in common."""
+    addr = ipaddress.ip_address(ip)
+    return not (addr.is_multicast or addr.is_unspecified or ip == "255.255.255.255")
+
+
 def external_peer(src: str, dst: str) -> str:
-    """The outside address of an event, whichever way it goes, or ""."""
+    """The outside machine of an event, whichever way it goes, or ""."""
     if side(src) == "external":
         return src
-    return dst if side(src) == "internal" and side(dst) == "external" else ""
+    if side(src) == "internal" and side(dst) == "external" and _is_one_machine(dst):
+        return dst
+    return ""
 
 
 def eve_host(ev: dict) -> str:
@@ -45,6 +54,6 @@ def eve_host(ev: dict) -> str:
     if ev.get("host"):
         return str(ev["host"])
     src, dst = str(ev.get("src_ip") or ""), str(ev.get("dest_ip") or "")
-    if side(src) == "internal" and external_peer(src, dst):
+    if side(src) == "internal" and side(dst) == "external":
         return src
     return dst or "unknown"

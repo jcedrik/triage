@@ -129,12 +129,16 @@ Filing an outbound alert under the internal host has a cost, pinned by tests:
 
 - A sensor behind a proxy or a NAT gateway sees one internal source for
   everybody, so the outbound alerts of unrelated users share one incident and
-  can add up to a Critical. Put the sensor in front of the proxy, or give the
-  records a `host` field.
+  can add up to a Critical. Put the sensor on the client side of the proxy, or
+  give the records a `host` field.
 - A background scan of a server and its nightly backup ten minutes later are
   now one incident with two tactics, a High, where they were two Mediums.
 - Two hosts sending data to one address are two incidents unless
   `--pivot-src-ip` is on. They used to share one, filed under that address.
+- With `--pivot-src-ip`, hosts that alert on one popular destination in the same
+  window (a public resolver, a SaaS, a CDN) are joined too, on JSON and CSV
+  input as well. A Critical on one of them then covers them all. Multicast and
+  broadcast addresses are left out.
 
 **Scoring** is explainable on purpose: base points from the worst alert
 (Info 5, Low 15, Medium 35, High 60, Critical 80), +8 per additional ATT&CK
@@ -268,7 +272,7 @@ triage/
 rules/           Sigma rules: suricata/ for EVE, triage/ for JSON and CSV alerts
 bench/           labelled datasets, generator, evaluator, RESULTS.md
 docs/RUNBOOK.md  incident response with triage, NIST SP 800-61r3, one replayed incident
-tests/           131 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
+tests/           137 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 ```
 
 ## Next
