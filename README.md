@@ -204,6 +204,11 @@ Shipped rules, all written for this repo and MIT like the code
 | Credential Dumping Named By An Endpoint Sensor | triage | critical | T1003 |
 | Command And Control Beacon To An External Destination | triage | high | T1071 |
 
+How hard is each rule to get around? [`docs/PYRAMID.md`](docs/PYRAMID.md) puts
+the seven on the Pyramid of Pain, and a test backs every cell: all of them
+survive a new attacker address, three of the seven survive the same attack
+under another name.
+
 For the single-stage cap, a Sigma rule that matches a record which already
 raised an alert of its own does not count as a second signature, however many
 such rules match. A Sigma match on a record that raised nothing (a flow or
@@ -255,7 +260,7 @@ triage/
 rules/           Sigma rules: suricata/ for EVE, triage/ for JSON and CSV alerts
 bench/           labelled datasets, generator, evaluator, RESULTS.md
 docs/RUNBOOK.md  incident response with triage, NIST SP 800-61r3, one replayed incident
-tests/           126 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
+tests/           143 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 ```
 
 ## Next
