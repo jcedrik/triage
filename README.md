@@ -85,7 +85,7 @@ triage alerts.json --html dash.html --json out.json --kql hunt.kql
 | Flag | Default | What it does |
 |---|---|---|
 | `--window MIN` | 30 | quiet gap after which a new incident starts on the same host |
-| `--pivot-src-ip` | off | merge incidents on different hosts that share an external source IP and overlap in time |
+| `--pivot-src-ip` | off | merge incidents on different hosts that share an external address (the source of an attack or the destination of an outbound alert) and overlap in time |
 | `--format` | auto | `json`, `csv` or `suricata`; auto sniffs the file |
 | `--json FILE` | | machine-readable report |
 | `--html FILE` | | self-contained dashboard |
@@ -112,17 +112,29 @@ that, from a `T1234` token in the signature. Sub-techniques roll up to the
 parent. An alert is filed under the machine it is about: `dest_ip` when the
 traffic comes in or stays inside, `src_ip` when an internal host talks to an
 external one (exfiltration, a beacon), or the `host` field when there is one.
-That is what puts a transfer out in the same incident as the web shell that
-caused it.
+A transfer out then joins the web shell that caused it, when both fall in the
+same time window.
 
 ## How it decides
 
 **Correlation** is host plus time window: alerts on one host keep joining the
 same incident until there is a quiet gap longer than the window. With
 `--pivot-src-ip`, a second pass unions incidents on different hosts that
-share a non-internal source IP and overlap in time. RFC 1918, loopback and
+share an external address and overlap in time: one attacker hitting several
+hosts, or several hosts calling one command server. RFC 1918, loopback and
 link-local addresses are never pivoted on, otherwise a proxy or a jump host
 would glue the whole estate into one incident.
+
+Filing an outbound alert under the internal host has a cost, pinned by tests:
+
+- A sensor behind a proxy or a NAT gateway sees one internal source for
+  everybody, so the outbound alerts of unrelated users share one incident and
+  can add up to a Critical. Put the sensor in front of the proxy, or give the
+  records a `host` field.
+- A background scan of a server and its nightly backup ten minutes later are
+  now one incident with two tactics, a High, where they were two Mediums.
+- Two hosts sending data to one address are two incidents unless
+  `--pivot-src-ip` is on. They used to share one, filed under that address.
 
 **Scoring** is explainable on purpose: base points from the worst alert
 (Info 5, Low 15, Medium 35, High 60, Critical 80), +8 per additional ATT&CK
@@ -246,7 +258,8 @@ and you know what you broke.
 triage/
   models.py      Alert and Incident
   parsers.py     JSON, CSV, Suricata EVE
-  correlator.py  host+time grouping, src_ip pivot
+  net.py         internal ranges, which end of a record is the asset
+  correlator.py  host+time grouping, external address pivot
   scorer.py      risk score and severity
   mitre.py       technique -> tactic
   report.py      terminal, JSON, HTML, KQL
@@ -255,7 +268,7 @@ triage/
 rules/           Sigma rules: suricata/ for EVE, triage/ for JSON and CSV alerts
 bench/           labelled datasets, generator, evaluator, RESULTS.md
 docs/RUNBOOK.md  incident response with triage, NIST SP 800-61r3, one replayed incident
-tests/           126 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
+tests/           131 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 ```
 
 ## Next
@@ -265,8 +278,8 @@ tests/           126 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 - Correlate on technique chains, not only on host and source IP, to catch
   slow intrusions that stay under the time window.
 - Streaming mode for a live `eve.json`.
-- `--pivot-src-ip` joins hosts attacked by the same external address. Do the
-  same for hosts that send data to one (a shared command server).
+- The labelled benchmark has no outbound alert, so it cannot measure host
+  attribution. Add outbound chains and outbound noise (proxy, backups).
 - Sigma correlation rules (`event_count`, `temporal`), which would express the
   multi-stage chains directly.
 

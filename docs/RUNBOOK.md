@@ -62,7 +62,7 @@ read the publication for the exact text.
 |---|---|---|---|
 | Detect | DE.CM-01 network monitoring | Suricata watches the segment and writes EVE | `eve.json` |
 | Detect | DE.AE-02 analyse adverse events | Run the IDS signatures and the Sigma rules over the same records | `triage eve.json --sigma rules` |
-| Detect | DE.AE-03 correlate several sources | Group alerts per host and time window, merge across hosts on a shared external source | correlator, `--pivot-src-ip` |
+| Detect | DE.AE-03 correlate several sources | Group alerts per host and time window, merge across hosts on a shared external address | correlator, `--pivot-src-ip` |
 | Detect | DE.AE-04 estimate impact and scope | Read the score, the number of hosts and the span of the kill chain | `risk_score`, `hosts`, `tactics` in `--json` |
 | Detect | DE.AE-06 get the information to people and tools | Hand the result to the SIEM and to the on-call | `--json`, `--html`, `--kql`, exit code `1` |
 | Detect | DE.AE-08 declare an incident when the criteria are met | Apply the GV.PO-01 mapping to the severity | Critical or High incident |
@@ -134,7 +134,7 @@ the same alerts from the SIEM side. Its timeline, from `report.json`:
 | 02:25:05 | Sigma on that alert | Exfiltration Alert On Traffic Leaving The Internal Network | T1041 |
 
 The first six rows go from `203.0.113.9` to `10.0.0.5`, the last two the other
-way. The alert action on every record is `allowed`: nothing was blocked inline.
+way. The action on every IDS alert is `allowed`: nothing was blocked inline.
 
 ### Respond: scope (RS.AN-08)
 
@@ -144,9 +144,15 @@ scan. `src_ips` lists both ends, `203.0.113.9` and `10.0.0.5` itself, because
 the web server is the source of the transfer: block the external address,
 isolate the internal one.
 
-`--pivot-src-ip` found no other host touched by `203.0.113.9` in this file.
-The next check is the INC-0002 KQL with the `CompromisedEntity` line removed,
-over a wider window, to look for the address against the rest of the estate.
+`--pivot-src-ip` found no other host that `203.0.113.9` attacked or that sent
+data to it in this file. The next check is the rest of the estate, over a wider
+window. The INC-0002 query is about one host and filters on the source
+address, so replace both filters (`CompromisedEntity` and `SrcIp`) with one
+that finds the address in either direction:
+
+```
+| where ExtendedProperties has "203.0.113.9"
+```
 
 INC-0001 (`10.0.9.9` scanning `10.0.0.21` at 09:02) shares no address and no
 time with the intrusion. The step is to look `10.0.9.9` up in the inventory
@@ -221,7 +227,7 @@ as independent alerts, and the scorer counted signatures, not records.
 
 | # | Action | Measured by |
 |---|---|---|
-| 1 | Done: an outbound EVE alert (internal source, external destination) is filed under the internal host, for Suricata and Sigma alerts alike | this replay goes from 3 incidents to 2; the intrusion is one Critical with 4 tactics instead of a Critical with 3 and a Medium. `bench/` cannot see it: its data names the host in every record |
+| 1 | Done: an outbound EVE alert (internal source, external destination) is filed under the internal host, for Suricata and Sigma alerts alike | this replay goes from 3 incidents to 2; the intrusion is one Critical with 4 tactics instead of a Critical with 3 and a Medium. `bench/` cannot see it: its data has no outbound alert. `tests/test_host.py` pins what it gains and what it costs |
 | 2 | Done: a Sigma alert on an already alerted record no longer counts as a second signature for the single-stage cap | INC-0003 in this replay goes from 64 (High) to 59 (Medium). `bench/evaluate.py --sigma rules` cannot see the change: no incident score moves on week or month |
 | 3 | Check `10.0.9.9` against the scanner inventory and add a `filter_optional_` search if it is authorised | INC-0001 no longer appears |
 

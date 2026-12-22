@@ -6,8 +6,9 @@ import ipaddress
 
 # RFC 1918, loopback, link-local and unique local. Deliberately not
 # ipaddress.is_private, which also flags documentation ranges such as
-# 203.0.113.0/24 that show up in lab data and samples. If your estate uses
-# other ranges, change them here and in the shipped Sigma rules.
+# 203.0.113.0/24 that show up in lab data and samples. Everything else counts as
+# external, your own public addresses and 100.64.0.0/10 included: if your estate
+# uses them, add them here and in the shipped Sigma rules.
 INTERNAL = [
     ipaddress.ip_network(n)
     for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
@@ -21,7 +22,15 @@ def side(ip: str) -> str:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return ""
+    addr = getattr(addr, "ipv4_mapped", None) or addr  # ::ffff:10.0.0.5
     return "internal" if any(addr in n for n in INTERNAL) else "external"
+
+
+def external_peer(src: str, dst: str) -> str:
+    """The outside address of an event, whichever way it goes, or ""."""
+    if side(src) == "external":
+        return src
+    return dst if side(src) == "internal" and side(dst) == "external" else ""
 
 
 def eve_host(ev: dict) -> str:
@@ -36,6 +45,6 @@ def eve_host(ev: dict) -> str:
     if ev.get("host"):
         return str(ev["host"])
     src, dst = str(ev.get("src_ip") or ""), str(ev.get("dest_ip") or "")
-    if side(src) == "internal" and side(dst) == "external":
+    if side(src) == "internal" and external_peer(src, dst):
         return src
     return dst or "unknown"
