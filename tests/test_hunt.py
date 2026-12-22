@@ -187,12 +187,16 @@ def test_one_process_logged_twice_is_one_alert(tmp_path):
 
     events = [
         process(0, "both-logs", line, CMD), sysmon(0.01, "both-logs"),
+        # Older versions of Windows do not log the parent in 4688.
+        process(0, "worse", line, ""),
+        event(0.01, "worse", SYSMON, 1, CommandLine=line, ParentImage=r"C:\x\w3wp.exe"),
         process(0, "through-cmd", f'cmd /c "{line}"', CMD), process(0.01, "through-cmd", line, CMD),
         process(0, "later", line, CMD), sysmon(0.05, "later"),   # three seconds
         process(0, "other-text", line, CMD), process(0.01, "other-text", "powershell -enc " + encoded("iex 1"), CMD),
     ]
     found = by_host(run_hunt(tmp_path, events))
-    assert {h: len(a) for h, a in found.items()} == {"both-logs": 1, "through-cmd": 1, "later": 2, "other-text": 2}
+    assert {h: len(a) for h, a in found.items()} == {"both-logs": 1, "through-cmd": 1, "later": 2, "other-text": 2, "worse": 2}
+    assert [a["severity"] for a in found["worse"]] == ["high", "critical"]
 
 
 @needs_pwsh
@@ -219,6 +223,9 @@ def test_spray_and_brute_force_thresholds(tmp_path):
         *failures("seven", many[:7]),
         *failures("brute", ["admin"] * 10),
         *failures("nine", ["admin"] * 9),
+        *failures("slow-brute", ["admin"] * 30, every=2),
+        # Names a PowerShell hashtable would confuse with its own properties.
+        *failures("named-count", ["count", "keys", "values", *many[:5]]),
         *failures("slow", many, every=3),
         *failures("one-account-many-cases", ["Admin", "ADMIN"] * 4),
         *failures("local", ["admin"] * 20, ip="127.0.0.1"),
@@ -227,8 +234,8 @@ def test_spray_and_brute_force_thresholds(tmp_path):
     ]
     alerts = run_hunt(tmp_path, events)
     assert {a["host"]: a["signature"] for a in alerts} == {
-        "spray": "Password spray", "brute": "Password brute force"}
-    assert len(alerts) == 2
+        "spray": "Password spray", "named-count": "Password spray", "brute": "Password brute force"}
+    assert len(alerts) == 3
     assert {a["severity"] for a in alerts} == {"medium"}
 
 
@@ -263,6 +270,7 @@ def test_success_on_an_account_that_failed(tmp_path):
         # The attack goes on for two hours; the hour counts from its last alert.
         *failures("long", ["admin"] * 120, every=1), ok(150, "long", "admin"),
         *failures("edge-in", ["admin"] * 10), ok(60, "edge-in", "admin"),
+        *failures("odd-names", ["count", "keys", *MANY]), ok(40, "odd-names", "user1"),
 
         *failures("edge-out", ["admin"] * 10), ok(62, "edge-out", "admin"),
         *failures("other-address", MANY), ok(2, "other-address", "user3", "10.0.0.4"),
@@ -270,7 +278,7 @@ def test_success_on_an_account_that_failed(tmp_path):
         *failures("typo", ["user3"] * 2), ok(2, "typo", "user3"),
     ]
     alerts = run_hunt(tmp_path, events)
-    raised = ["cracked", "brute", "late-target", "ipv6-form", "upn", "domain", "long", "edge-in"]
+    raised = ["cracked", "brute", "late-target", "ipv6-form", "upn", "domain", "long", "edge-in", "odd-names"]
     assert logon_alerts(alerts) == {h: ("critical", ATTACKER) for h in raised}
     assert sum(a["technique_id"] == "T1078" for a in alerts) == len(raised)   # once per account
 
@@ -285,7 +293,8 @@ def test_a_spray_that_guesses_right_the_first_time(tmp_path):
         return logon(minutes, host, user, ATTACKER, ok=True)
 
     events = [
-        *spray("before-threshold", 3), *spray("after-threshold", 14),
+        *spray("before-threshold", 3), *spray("after-threshold", 14), *spray("first-guess", 0),
+        *failures("brute-then-spray", ["admin"] * 12), *spray("brute-then-spray", 3, start=2),
         *failures("soon-after", MANY), ok(5, "soon-after", "helpdesk"),
         *failures("much-later", MANY), ok(30, "much-later", "helpdesk"),
         *failures("machine", MANY), ok(1, "machine", "SRV-01$"), ok(1, "machine", "ANONYMOUS LOGON"),
@@ -295,8 +304,31 @@ def test_a_spray_that_guesses_right_the_first_time(tmp_path):
     ]
     assert logon_alerts(run_hunt(tmp_path, events)) == {
         "before-threshold": ("critical", ATTACKER), "after-threshold": ("critical", ATTACKER),
-        "soon-after": ("critical", ATTACKER),
+        "soon-after": ("critical", ATTACKER), "brute-then-spray": ("critical", ATTACKER),
+        # Nothing tells the first guess from an ordinary logon, except the spray.
+        "first-guess": ("high", ATTACKER),
         "known": ("high", ATTACKER), "known-recent": ("high", ATTACKER)}
+
+
+@needs_pwsh
+def test_two_attacks_hours_apart_are_two_attacks(tmp_path):
+    events = [
+        *failures("again", MANY), logon(2, "again", "user3", ATTACKER, ok=True),
+        *failures("again", MANY, start=300), logon(302, "again", "user3", ATTACKER, ok=True),
+        *failures("others", MANY), *failures("others", ["admin"] * 10, start=300),
+        logon(320, "others", "user3", ATTACKER, ok=True),
+        *failures("typo-next-day", MANY), *failures("typo-next-day", ["user3"], start=600),
+        logon(601, "typo-next-day", "user3", ATTACKER, ok=True),
+        # A logon, then a program that keeps an old password.
+        logon(1, "logon-first", "admin", ATTACKER, ok=True), *failures("logon-first", ["admin"] * 10, start=5),
+        # The spray is over; only the brute force on one account goes on.
+        *failures("spray-over", MANY), *failures("spray-over", ["admin"] * 10, start=15),
+        logon(17, "spray-over", "helpdesk", ATTACKER, ok=True),
+    ]
+    alerts = run_hunt(tmp_path, events)
+    assert [(a["host"], a["severity"]) for a in alerts if a["technique_id"] == "T1078"] == [
+        ("again", "critical"), ("again", "critical")]   # a cracked account does not become a known one
+    assert sum(a["technique_id"] == "T1110" for a in alerts) == 8
 
 
 @needs_pwsh
@@ -368,6 +400,8 @@ ORDINARY_SERVICES = {
     "var-7": r"%SystemDrive%\Windows\System32\example.exe", "short-1": r"C:\PROGRA~1\Example\agent.exe",
     "short-2": r"C:\PROGRA~2\Example\agent.exe",
     "argument-named-cmd": r'"C:\Program Files\Example\agent.exe" --mode cmd',
+    "vendor-d": r"D:\Program Files\Example\agent.exe",
+    "explorer": r"C:\Windows\explorer.exe /NOUACCHECK",
     "svchost": r"%SystemRoot%\System32\svchost.exe -k netsvcs -p",
     "driver": r"\SystemRoot\System32\drivers\example.sys",
     "driver-relative": r"system32\drivers\example.sys",
@@ -399,6 +433,10 @@ def test_scheduled_tasks(tmp_path):
         "ordinary": (r"C:\Program Files\Example\update.exe", "/silent"),
     }
     events = [task(i, h, r"\t", c, a) for i, (h, (c, a)) in enumerate(tasks.items())]
+    for name, program, folder in [("bare-in-public", "helper.exe", r"C:\Users\Public"),
+                                  ("bare-in-vendor", "helper.exe", r"C:\Program Files\Example")]:
+        events.append(event(8, name, "Security", 4698, TaskName="t", TaskContent=(
+            f"<Exec><Command>{program}</Command><WorkingDirectory>{folder}</WorkingDirectory></Exec>")))
     ordinary = r"<Exec><Command>C:\Program Files\a.exe</Command></Exec>"
     events.append(event(9, "second-action", "Security", 4698, TaskName="t", TaskContent=(
         f"<Task><Actions>{ordinary}<Exec id='2'><Arguments>/c x</Arguments><Command>cmd</Command></Exec>"
@@ -411,6 +449,7 @@ def test_scheduled_tasks(tmp_path):
         "shell": r"task: \t; command: powershell.exe -File C:\scripts\x.ps1",
         "profile": r"task: \t; command: %LOCALAPPDATA%\x.exe",
         "escaped": r"task: \t; command: cmd.exe /c a && b",
+        "bare-in-public": r"task: t; command: C:\Users\Public\helper.exe",
         "second-action": "task: t; command: cmd /c x"}
 
 

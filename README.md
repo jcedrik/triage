@@ -257,11 +257,11 @@ If Windows refuses to run them, start them with `powershell -ExecutionPolicy Byp
 | Hunt | Events | What raises an alert | ATT&CK |
 |---|---|---|---|
 | Encoded commands | 4688, Sysmon 1 | an `-EncodedCommand` argument, decoded, whatever the program is called. Medium; High if the text holds a word from a list of ways to download or run more code, or if Java started it; Critical if a web server, SQL Server or an Office program did | T1059 |
-| Password attacks | 4625, 4624 | failures from one address on one host within 10 minutes, on 8 accounts (spray) or 10 times on one (brute force): Medium. Then a logon from that address, within an hour on an account that failed, or within 10 minutes of a spray on any account: Critical, or High if the account had already logged on from there | T1110, T1078 |
+| Password attacks | 4625, 4624 | failures from one address on one host within 10 minutes, on 8 accounts (spray) or 10 times on one (brute force): Medium. Then a logon from that address, within an hour on an account that failed, or within 10 minutes of a spray on any account: Critical, or High if the account had logged on from there before the first failure | T1110, T1078 |
 | Persistence | 7045, 4698, 1102 | a new service or scheduled task that starts a script interpreter, a file on a network share or a file in an unusual folder, or a cleared Security log: High | T1543, T1053, T1070 |
 
-An unusual folder is anything but Program Files, the folders under
-`C:\Windows` that users cannot write to, and Defender's own.
+An unusual folder is anything but Program Files, the folders under `C:\Windows`
+(minus a short list users can write to, like `Temp`) and Defender's own.
 
 The scripts only read the logs, and never run what they decode. The hunt runs
 on any platform, so the export can be copied off the host. The decoded command
@@ -294,6 +294,8 @@ What they miss:
 - Failed logons that record no address, and failures that only a domain
   controller sees (4771, 4776).
 - The word list for downloads is a list. An obfuscated command stays Medium.
+- A file dropped where programs normally live, such as `System32`, and Windows
+  tools used as launchers (`forfiles`).
 - Tasks that start a COM handler instead of a program, and logs other than
   Security being cleared.
 
@@ -302,9 +304,10 @@ Where they are noisy:
 - Many people behind one address (a gateway, a VPN) can look like a spray, and
   a service whose expired password gets fixed looks like a brute force that
   worked. Both can be Critical if the export does not reach back to a logon from
-  before.
-- Software that updates itself from a user's profile, OneDrive for example, and
-  administrators who use PsExec look like persistence. Alone, such an alert is
+  before. Behind a gateway, everyone who logs on around the "spray" gets an alert.
+- Software that updates itself from a user's profile, OneDrive for example,
+  applications in a folder like `D:\Apps`, and administrators who use PsExec look
+  like persistence. Alone, such an alert is
   capped at Medium by the scorer; next to another one, it is not.
 
 The hosts have their Windows names here and their addresses in a Suricata file,
@@ -351,7 +354,7 @@ rules/           Sigma rules: suricata/ for EVE, triage/ for JSON and CSV alerts
 bench/           labelled datasets, generator, evaluator, RESULTS.md
 docs/RUNBOOK.md  incident response with triage, NIST SP 800-61r3, one replayed incident
 docs/PYRAMID.md  the Sigma rules on the Pyramid of Pain, what silences each one
-tests/           200 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma, Windows hunts
+tests/           201 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma, Windows hunts
 ```
 
 ## Next

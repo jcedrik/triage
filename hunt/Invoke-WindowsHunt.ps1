@@ -13,9 +13,9 @@ native JSON, so the correlator and the scorer treat a hit like any alert.
                      Server or an Office program did.  T1059
   Password attacks   Failed logons per host and source address in a sliding
                      window: many accounts is a spray, many failures on one
-                     account is brute force, both medium. A logon that then
-                     works is critical, or high if the account had already
-                     logged on from that address.  T1110, T1078
+                     account is brute force, both medium. A logon that works
+                     is critical, or high if the account had logged on from
+                     that address before the first failure.  T1110, T1078
   Persistence        A new service or scheduled task that starts a script
                      interpreter, a file on a network share, or a file in an
                      unusual folder (outside Program Files and the folders
@@ -55,10 +55,11 @@ $RunsMoreCode = '(?i)\b(iex|invoke-expression|downloadstring|downloadfile|downlo
 $Interpreter = '^(powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|msiexec|installutil)(\.exe)?$'
 
 # Where a program normally lives: Program Files, or a folder under Windows but
-# not C:\Windows itself, where remote execution tools drop theirs. Users can
+# not C:\Windows itself, where remote execution tools drop theirs (Explorer is
+# the exception). Users can
 # write to the Windows folders listed second. Defender runs from its own
 # ProgramData folder, which only administrators can write to.
-$SystemFolder = '^c:\\(program files|program files \(x86\)|windows\\[^\\]+)\\|^c:\\programdata\\microsoft\\windows defender\\'
+$SystemFolder = '^[a-z]:\\program files( \(x86\))?\\|^c:\\windows\\([^\\]+\\|explorer\.exe$)|^c:\\programdata\\microsoft\\windows defender\\'
 $OpenWindowsFolder = '^c:\\windows\\(temp|tasks|tracing|debug|system32\\tasks|system32\\spool\\drivers\\color)\\'
 $Variables = @{
     '%systemdrive%' = 'c:'; '%systemroot%' = 'c:\windows'; '%windir%' = 'c:\windows'
@@ -138,17 +139,12 @@ function ConvertFrom-EncodedCommand {
 
 function Find-EncodedCommand {
     param([object[]]$Events)
-    $seen = @{}   # host and decoded text -> time of the last alert
+    $rank = @{ medium = 1; high = 2; critical = 3 }
+    $seen = @{}   # host and decoded text -> the last alert's time and rank
     foreach ($e in $Events) {
         if ($e.Id -ne 4688 -and $e.Id -ne 1) { continue }
         $decoded = ConvertFrom-EncodedCommand (Get-Field $e 'CommandLine')
         if ($null -eq $decoded) { continue }
-
-        # Sysmon and process auditing log one process twice, and a command that
-        # goes through cmd.exe shows up in both processes.
-        $key = "$($e.Computer)|$decoded"
-        if ($seen.ContainsKey($key) -and ($e.Time - $seen[$key]).TotalSeconds -le 2) { continue }
-        $seen[$key] = $e.Time
 
         $parentField = 'ParentImage'
         if ($e.Id -eq 4688) { $parentField = 'ParentProcessName' }
@@ -158,6 +154,13 @@ function Find-EncodedCommand {
         if ($decoded.Replace('`', '') -match $RunsMoreCode) { $severity = 'high'; $what = 'Encoded PowerShell command that downloads or runs more code' }
         if ($parent -match $Java) { $severity = 'high'; $what = "Encoded PowerShell command started by $parent" }
         if ($parent -match $ServerOrOffice) { $severity = 'critical'; $what = "Encoded PowerShell command started by $parent" }
+
+        # Sysmon and process auditing log one process twice, and a command that
+        # goes through cmd.exe shows up in both processes. The second one only
+        # counts if it says something worse.
+        $key = "$($e.Computer)|$decoded"
+        if ($seen.ContainsKey($key) -and ($e.Time - $seen[$key].Time).TotalSeconds -le 2 -and $rank[$severity] -le $seen[$key].Rank) { continue }
+        $seen[$key] = @{ Time = $e.Time; Rank = $rank[$severity] }
         New-TriageAlert -Event $e -Signature $what -Severity $severity -Technique 'T1059' `
             -Evidence ("parent: {0}; decoded: {1}" -f $parent, $decoded)
     }
@@ -172,8 +175,8 @@ function Get-Account {
 
 function New-LogonAlert {
     param($Logon, [bool]$Known)
-    $severity = 'critical'; $what = 'Successful logon after a password attack from the same address'
-    if ($Known) { $severity = 'high'; $what = 'Known account logged on after a password attack from the same address' }
+    $severity = 'critical'; $what = 'Successful logon from an address attacking passwords'
+    if ($Known) { $severity = 'high'; $what = 'Successful logon from an address attacking passwords, account seen there before' }
     New-TriageAlert -Event $Logon.Event -Severity $severity -Technique 'T1078' -SourceIp $Logon.Ip -Signature $what `
         -Evidence ("account: {0}; logon type: {1}" -f $Logon.User, (Get-Field $Logon.Event 'LogonType'))
 }
@@ -191,50 +194,57 @@ function Find-PasswordAttack {
     foreach ($group in ($logons | Group-Object Key)) {
         $failed = New-Object System.Collections.Generic.Queue[object]   # failures in the window
         $worked = New-Object System.Collections.Generic.Queue[object]   # logons in the window
-        $count = @{}      # account -> failures in the window
-        $known = @{}      # accounts that logged on before the attack
-        $tried = @{}      # accounts that failed in the attack
-        $reported = @{}   # account -> time of its last alert
-        $raised = $null   # time of the last alert on this source
-        $sprayed = $false
+        # Account names come from the attacker. On a hashtable, a key named
+        # "count" hides the Count property, hence PSBase; the rest are sets.
+        $count = @{}                                                           # account -> failures in the window
+        $known = New-Object System.Collections.Generic.HashSet[string]         # logged on before the first failure
+        $tried = New-Object System.Collections.Generic.HashSet[string]         # failed in the attack
+        $reported = New-Object System.Collections.Generic.HashSet[string]
+        $raised = $null    # time of the last alert on this source
+        $sprayed = $null   # time of the last spray alert
         foreach ($l in $group.Group) {
             $now = $l.Event.Time
             while ($failed.Count -and ($now - $failed.Peek().Event.Time) -gt $window) {
                 $old = $failed.Dequeue().User
                 if ($count[$old] -gt 1) { $count[$old]-- } else { $count.Remove($old) }
             }
-            while ($worked.Count -and ($now - $worked.Peek().Event.Time) -gt $window) { 
+            while ($worked.Count -and ($now - $worked.Peek().Event.Time) -gt $window) {
                 $u = $worked.Dequeue().User
-                if (-not $reported.ContainsKey($u)) { $known[$u] = $true }
+                if (-not $reported.Contains($u)) { [void]$known.Add($u) }
             }
             if ($raised -and ($now - $raised).TotalMinutes -gt $SuccessWithinMinutes) {
-                $raised = $null; $sprayed = $false; $tried = @{}; $reported = @{}
+                $raised = $null; $sprayed = $null; $tried.Clear(); $reported.Clear()
             }
 
             $hits = @()
             if ($l.Failed) {
                 $failed.Enqueue($l)
                 $count[$l.User] = 1 + [int]$count[$l.User]
-                if ($raised) { $tried[$l.User] = $true }
-                # One alert per window, not one per failure.
-                if ($raised -and ($now - $raised) -lt $window) { continue }
-
-                $spray = $count.Count -ge $SprayAccounts
-                if (-not $spray -and $count[$l.User] -lt $BruteFailures) { continue }
-                foreach ($u in $count.Keys) { $tried[$u] = $true }
-                $raised = $now
-                if ($spray) {
-                    $sprayed = $true
+                if ($raised) { [void]$tried.Add($l.User) }
+                # One alert per window, not one per failure. A brute force does
+                # not silence the spray that follows it.
+                $accounts = $count.PSBase.Count
+                if ($accounts -ge $SprayAccounts -and (-not $sprayed -or ($now - $sprayed) -ge $window)) {
+                    $sprayed = $now
                     $signature = 'Password spray'
-                    $evidence = "{0} failures on {1} accounts in {2} minutes" -f $failed.Count, $count.Count, $WindowMinutes
-                } else {
+                    $evidence = "{0} failures on {1} accounts in {2} minutes" -f $failed.Count, $accounts, $WindowMinutes
+                } elseif ($count[$l.User] -ge $BruteFailures -and (-not $raised -or ($now - $raised) -ge $window)) {
                     $signature = 'Password brute force'
                     $evidence = "{0} failures on {1} in {2} minutes" -f $count[$l.User], $l.User, $WindowMinutes
-                }
+                } else { continue }
+                $raised = $now
+                foreach ($u in $count.PSBase.Keys) { [void]$tried.Add($u) }
                 New-TriageAlert -Event $l.Event -Severity 'medium' -Technique 'T1110' -SourceIp $l.Ip -Signature $signature -Evidence $evidence
-                # The right password may have worked before the threshold.
+
+                # The right password may have worked before the threshold. A
+                # logon before the first failure is an ordinary one, or the
+                # first guess of a spray.
                 $first = $failed.Peek().Event.Time
-                foreach ($w in $worked) { if ($w.Event.Time -lt $first) { $known[$w.User] = $true } else { $hits += $w } }
+                foreach ($w in $worked) {
+                    $early = $w.Event.Time -lt $first
+                    if ($early -and -not $reported.Contains($w.User)) { [void]$known.Add($w.User) }
+                    if (-not $early -or $signature -eq 'Password spray') { $hits += $w }
+                }
             } else {
                 if ($l.User -eq 'anonymous logon' -or $l.User -like '*$') { continue }   # not a person's password
                 $worked.Enqueue($l)
@@ -244,10 +254,9 @@ function Find-PasswordAttack {
                 # In a spray the account with the right password never fails, so
                 # any logon close to it counts. Otherwise it has to be an
                 # account the attack tried.
-                $close = $sprayed -and ($h.Event.Time - $raised) -le $window
-                if (-not $reported.ContainsKey($h.User) -and ($close -or $tried.ContainsKey($h.User))) {
-                    $reported[$h.User] = $true
-                    New-LogonAlert $h ($known.ContainsKey($h.User))
+                $close = $sprayed -and ($h.Event.Time - $sprayed) -le $window
+                if (($close -or $tried.Contains($h.User)) -and $reported.Add($h.User)) {
+                    New-LogonAlert $h ($known.Contains($h.User))
                 }
             }
         }
@@ -303,10 +312,15 @@ function Find-Persistence {
         } elseif ($e.Id -eq 4698) {
             # A task can hold several actions, each with a command of its own.
             foreach ($m in [regex]::Matches((Get-Field $e 'TaskContent'), '(?s)<Exec\b[^>]*>(.*?)</Exec>')) {
-                $program, $arguments = foreach ($tag in 'Command', 'Arguments') {
+                $program, $arguments, $folder = foreach ($tag in 'Command', 'Arguments', 'WorkingDirectory') {
                     [System.Net.WebUtility]::HtmlDecode([regex]::Match($m.Groups[1].Value, "(?s)<$tag>(.*?)</$tag>").Groups[1].Value)
                 }
                 $cmd = "$program $arguments".Trim()
+                # A bare name is looked up in the working directory first.
+                if ($folder -and (Get-Leaf $program) -notmatch $Interpreter -and $program -notmatch '[\\/:%]') {
+                    $program = "$($folder.Trim().Trim('"'))\$($program.Trim().Trim('"'))"
+                    $cmd = "$program $arguments".Trim()
+                }
                 $why = Test-SuspiciousCommand $program $cmd
                 if ($why) {
                     New-TriageAlert -Event $e -Severity 'high' -Technique 'T1053' -Signature "New scheduled task $why" `
