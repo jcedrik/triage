@@ -104,6 +104,28 @@ def test_the_pivot_ignores_internal_and_unreadable_addresses(tmp_path):
     assert len(_score(tmp_path, a, b, c, d)) == 4
 
 
+@pytest.mark.parametrize("dst", ["239.255.255.250", "255.255.255.255", "ff02::fb", "0.0.0.0"])
+def test_the_pivot_ignores_multicast_and_broadcast(tmp_path, dst):
+    a = _alert("2026-06-13T02:00:00", "10.0.0.5", dst, "ET INFO Discovery", "T1046")
+    b = _alert("2026-06-13T02:01:00", "10.0.0.6", dst, "ET INFO Discovery", "T1046")
+    assert [h for h, _, _ in _score(tmp_path, a, b)] == ["10.0.0.5", "10.0.0.6"]
+
+
+def test_cost_a_shared_public_destination_joins_hosts(tmp_path):
+    a = _alert("2026-06-13T02:00:00", "10.0.0.5", "8.8.8.8", "ET DNS Query", "T1071")
+    b = _alert("2026-06-13T02:01:00", "10.0.0.6", "8.8.8.8", "ET DNS Query", "T1071")
+    assert [h for h, _, _ in _score(tmp_path, a, b)] == ["10.0.0.5,10.0.0.6"]
+
+
+def test_cost_the_same_join_on_json_input(tmp_path):
+    p = tmp_path / "alerts.json"
+    row = {"severity": "medium", "signature": "DNS query", "technique_id": "T1071", "dst_ip": "8.8.8.8"}
+    p.write_text(json.dumps([
+        {**row, "timestamp": "2026-06-13T02:00:00", "host": "web-01", "src_ip": "10.0.0.5"},
+        {**row, "timestamp": "2026-06-13T02:01:00", "host": "web-02", "src_ip": "10.0.0.6"}]))
+    assert [i.host for i in Correlator(pivot_src_ip=True).correlate(load(str(p)))] == ["web-01,web-02"]
+
+
 def test_cost_users_behind_a_proxy_share_one_incident(tmp_path):
     out = _score(tmp_path,
                  _alert("2026-06-13T02:00:00", "10.0.0.2", "203.0.113.9", "ET MALWARE Beacon", "T1071"),

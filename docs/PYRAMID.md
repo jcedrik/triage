@@ -6,9 +6,9 @@ hash or an address changes in seconds, a tool takes time to replace, a
 technique means working differently. The question for a rule is: what is the
 cheapest change that silences it?
 
-The last two columns are tested (`tests/test_pyramid.py`): take a record the
-rule matches, change one thing, check whether it still fires. The level and
-the source are my reading of the rule.
+The last two columns come from tests (`tests/test_pyramid.py`): take a record
+the rule matches, change what the cell names, check whether it still fires. The
+level and the source are my reading of the rule.
 
 | Rule | Level | What it reads | Survives a new external address | Silenced by |
 |---|---|---|---|---|
@@ -27,7 +27,7 @@ them.
 ## What this says
 
 - **No rule sits on the bottom three levels.** None names an address, a domain
-  or a hash, and a test refuses a rule that does. The internal ranges in some
+  or a hash, and a test refuses the common forms of them. The internal ranges in some
   rules describe our network, not the attacker's.
 - **Each rule goes silent when the text it reads changes.** They are filters on
   what is already written down, not behaviour models.

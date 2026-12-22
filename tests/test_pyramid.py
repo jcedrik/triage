@@ -57,38 +57,45 @@ CASES = {
     "suricata_http_hacktool_user_agent.yml": dict(
         level="Network artifact", reads=RAW, record=HTTP, address="src_ip",
         survives=[[(UA, "sqlmap/9.9 (https://sqlmap.org)")], [(("http", "hostname"), "other.example")]],
+        cell='an ordinary user agent',
         silenced=[[(UA, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")]],
         ordinary=[[(UA, "curl/8.5.0")]]),
     "triage_credential_dumping_tool_names.yml": dict(
         level="Tool", reads=SENSOR, record=other("Mimikatz detected", "", ""), address="src_ip",
-        survives=[[(NAME, "LSASS memory read by unsigned process")]],
+        survives=[[(NAME, "LSASS memory read by unsigned process")], [(NAME, "Credential dump from a registry hive")]],
+        cell='an alert name without `mimikatz`, `lsass` or `credential dump`',
         silenced=[[(NAME, "NTDS.dit copied from a shadow copy")]],
         ordinary=[[(NAME, "Successful logon")]]),
     "suricata_exfil_internal_to_external.yml": dict(
         level="TTP", reads=SENSOR, record=EXFIL, address="dest_ip",
         survives=[[(EVE_NAME, "ET EXFIL Archive posted to a paste site")]],
+        cell='a signature outside `ET EXFIL`',
         silenced=[[(EVE_NAME, "ET POLICY Unusual upload volume")]],
         ordinary=[[(("dest_ip",), "10.0.0.77")]]),
     "suricata_web_attack_allowed_from_external.yml": dict(
         level="TTP", reads=SENSOR, record=WEB, address="src_ip",
         survives=[[(EVE_NAME, "ET WEB_SERVER Path Traversal")]],
+        cell='another category than `Web Application Attack`',
         silenced=[[(EVE_CATEGORY, "Attempted Administrator Privilege Gain")]],
         ordinary=[[(("alert", "action"), "blocked")], [(("src_ip",), "10.0.0.8")]]),
     "suricata_webshell_activity.yml": dict(
         level="TTP", reads=SENSOR, record=SHELL, address="src_ip",
         survives=[[(EVE_NAME, "ET WEB_SERVER Suspicious POST to image folder")], [NO_ID]],
+        cell='an alert with neither the word `webshell` nor the id `T1505.003`',
         silenced=[[(EVE_NAME, "ET WEB_SERVER Suspicious POST to image folder"), NO_ID]],
         ordinary=[[(EVE_NAME, "ET INFO Session Traversal"), NO_ID]]),
     "triage_brute_force_from_external_source.yml": dict(
         level="TTP", reads=SENSOR, record=other("SSH brute force attempt", EXTERNAL, INTERNAL), address="src_ip",
         survives=[[(NAME, "RDP brute force")]],
+        cell='an alert name without `brute force`',
         silenced=[[(NAME, "Many failed logons")]],
         ordinary=[[(("src_ip",), "10.0.0.8")], [(NAME, "Successful logon")]]),
     "triage_c2_beacon_to_external_destination.yml": dict(
         level="TTP", reads=SENSOR, record=other("Periodic C2 beacon", INTERNAL, EXTERNAL), address="dst_ip",
-        survives=[[(NAME, "DNS beaconing")]],
+        survives=[[(NAME, "DNS beaconing")], [(NAME, "C2 traffic to a rare host")]],
+        cell='an alert name without `C2` or `beacon`',
         silenced=[[(NAME, "Regular outbound connections")]],
-        ordinary=[[(("dst_ip",), "10.0.0.77")], [(NAME, "Software update")]]),
+        ordinary=[[(("dst_ip",), "10.0.0.77")], [(NAME, "Software update")], [(NAME, "Upload to EC2 bucket")]]),
 }
 
 each_rule = pytest.mark.parametrize("name", sorted(CASES))
@@ -132,9 +139,10 @@ def test_every_rule_has_a_case_and_a_row_that_agrees():
     files = {os.path.basename(p) for p in glob.glob("rules/**/*.yml", recursive=True)}
     rows = doc_rows()
     assert files == set(CASES) == set(RULES) == set(rows)
-    for name, (_, level, reads, address, _) in rows.items():
-        # Level and source are judgments, written down once here and once there.
-        assert (level, reads, address) == (CASES[name]["level"], CASES[name]["reads"], "yes"), name
+    for name, (_, *cells) in rows.items():
+        # Level and source are judgments; `cell` puts the tested changes in words.
+        case = CASES[name]
+        assert cells == [case["level"], case["reads"], "yes", case["cell"]], name
 
 
 # ---- no indicator from the bottom of the pyramid ----
