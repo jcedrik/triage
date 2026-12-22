@@ -11,6 +11,7 @@ Security events need an elevated prompt. Event 4688 needs "Audit Process
 Creation" with command lines included; without it, Sysmon event 1 is used if
 Sysmon is installed. A log that is missing or unreadable is reported and
 skipped, because "no events" and "could not look" are different answers.
+The exit code is 2 when the Security log, or any .evtx file, was not read.
 
 .EXAMPLE
 .\Export-WindowsEvents.ps1 -Hours 24 -OutFile web-01.json
@@ -42,20 +43,29 @@ $Wanted = @{
     'Microsoft-Windows-Sysmon/Operational' = @(1)
 }
 
+# Characters XML does not allow, raw or as a reference. A command line can hold
+# them, and one such event must not stop the export of the others.
+$NotXml = '[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|&#(?:0*(?:[0-8]|1[124-9]|2\d|3[01])|x0*(?:[0-8bcef]|1[0-9a-f]|fff[ef]));'
+$script:damaged = 0
+
 function ConvertTo-FlatEvent {
     param([Parameter(ValueFromPipeline = $true)]$Event)
     process {
         $data = [ordered]@{}
-        $xml = [xml]$Event.ToXml()
-        foreach ($node in $xml.SelectNodes("//*[local-name()='EventData']/*[@Name]")) {
-            $data[$node.GetAttribute('Name')] = $node.InnerText
-        }
-        # Event 1102 keeps its fields in UserData, one element per field.
-        foreach ($node in $xml.SelectNodes("//*[local-name()='UserData']/*/*")) {
-            $data[$node.LocalName] = $node.InnerText
+        try {
+            $xml = [xml]($Event.ToXml() -replace $NotXml, '?')
+            foreach ($node in $xml.SelectNodes("//*[local-name()='EventData']/*[@Name]")) {
+                $data[$node.GetAttribute('Name')] = $node.InnerText
+            }
+            # Event 1102 keeps its fields in UserData, one element per field.
+            foreach ($node in $xml.SelectNodes("//*[local-name()='UserData']/*/*")) {
+                $data[$node.LocalName] = $node.InnerText
+            }
+        } catch {
+            $script:damaged++   # exported without its fields
         }
         [pscustomobject][ordered]@{
-            TimeCreated = $Event.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ')
+            TimeCreated = $Event.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ', [Globalization.CultureInfo]::InvariantCulture)
             Computer    = $Event.MachineName
             Log         = $Event.LogName
             Id          = $Event.Id
@@ -65,7 +75,7 @@ function ConvertTo-FlatEvent {
 }
 
 $events = New-Object System.Collections.Generic.List[object]
-$unread = 0
+$missing = @()
 
 $queries = if ($PSCmdlet.ParameterSetName -eq 'File') {
     foreach ($path in $EvtxPath) {
@@ -87,7 +97,7 @@ foreach ($q in $queries) {
         if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
             Write-Host ("{0}: 0 events" -f $q.Name)
         } else {
-            $unread++
+            $missing += $q.Name
             Write-Warning ("{0}: not read. {1}" -f $q.Name, $_.Exception.Message)
         }
     }
@@ -100,4 +110,5 @@ $json = if ($sorted.Count) { ConvertTo-Json -InputObject $sorted -Depth 5 } else
 $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutFile)
 [System.IO.File]::WriteAllText($full, $json, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host ("{0} events written to {1}" -f $sorted.Count, $OutFile)
-if ($unread -and -not $sorted.Count) { exit 2 }
+if ($script:damaged) { Write-Warning ("{0} events were exported without their fields: unreadable XML" -f $script:damaged) }
+if ($missing -contains 'Security' -or ($PSCmdlet.ParameterSetName -eq 'File' -and $missing.Count)) { exit 2 }

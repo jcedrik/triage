@@ -6,18 +6,21 @@ Hunt exported Windows events and write the hits as triage alerts.
 Three hunts for what a network sensor cannot see. The output is triage's
 native JSON, so the correlator and the scorer treat a hit like any alert.
 
-  Encoded commands   Decodes every PowerShell -EncodedCommand (any spelling
-                     PowerShell accepts, whatever the binary is called) and
-                     rates what it finds: medium for an encoded command, high
-                     if the decoded text downloads or runs code, critical if a
-                     web server or an Office program started it.  T1059
-  Password attacks   Failed logons per source address in a sliding window:
-                     many accounts is a spray, many failures on one account is
-                     brute force. A later success from that address on a
-                     targeted account is critical.  T1110, T1078
-  Persistence        A new service or scheduled task that runs a script
-                     interpreter or a file from a user-writable folder, and a
-                     cleared audit log.  T1543, T1053, T1070
+  Encoded commands   Decodes the -EncodedCommand argument of any program, since
+                     powershell.exe can be renamed. Medium, high if the text
+                     holds a word from a list of ways to download or run more
+                     code or if Java started it, critical if a web server, SQL
+                     Server or an Office program did.  T1059
+  Password attacks   Failed logons per host and source address in a sliding
+                     window: many accounts is a spray, many failures on one
+                     account is brute force, both medium. A logon that then
+                     works is critical, or high if the account had already
+                     logged on from that address.  T1110, T1078
+  Persistence        A new service or scheduled task that starts a script
+                     interpreter, a file on a network share, or a file in an
+                     unusual folder (outside Program Files and the folders
+                     under Windows); a cleared audit log.
+                     T1543, T1053, T1070
 
 Runs on Windows PowerShell 5.1 and PowerShell 7, on any platform. It never
 executes what it decodes.
@@ -43,16 +46,29 @@ param(
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
 
-# Programs that have no business starting a shell.
-$ServerOrOffice = '^(w3wp|httpd|apache|nginx|php-cgi|tomcat\d*|java|sqlservr|winword|excel|powerpnt|outlook|msaccess|onenote)(\.exe)?$'
-# Decoded text that downloads, unpacks or runs more code.
-$RunsMoreCode = '(?i)\b(iex|invoke-expression|downloadstring|downloadfile|downloaddata|net\.webclient|invoke-webrequest|iwr|invoke-restmethod|irm|start-bitstransfer|frombase64string|virtualalloc|reflection\.assembly|add-type)\b'
-$Interpreter = '(?i)(^|[\\/"\s])(powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32)(\.exe)?(["\s]|$)|%comspec%'
-$WritableFolder = '(?i)(\\users\\|\\programdata\\|\\windows\\temp\\|\\temp\\|%temp%|%appdata%|%localappdata%|%public%|\\perflogs\\|\\\$recycle\.bin\\)'
+# Programs that have no business starting a shell. Java does it on build servers.
+$ServerOrOffice = '^(w3wp|httpd|apache|nginx|php-cgi|tomcat\d*|sqlservr|winword|excel|powerpnt|outlook|msaccess|onenote)(\.exe)?$'
+$Java = '^javaw?(\.exe)?$'
+# Words that download, unpack or run more code. A list, so a determined author
+# gets around it; the encoded command is still reported, as medium.
+$RunsMoreCode = '(?i)\b(iex|invoke-expression|downloadstring|downloadfile|downloaddata|net\.webclient|httpclient|tcpclient|invoke-webrequest|iwr|wget|curl|invoke-restmethod|irm|start-bitstransfer|bitsadmin|certutil|frombase64string|scriptblock\]::create|virtualalloc|reflection\.assembly|add-type)\b'
+$Interpreter = '^(powershell|pwsh|cmd|wscript|cscript|mshta|rundll32|regsvr32|msiexec|installutil)(\.exe)?$'
 
-# Defender runs its own service from ProgramData, in a folder only administrators
-# can write to.
-$AdminOnlyFolder = '(?i)^"?[a-z]:\\programdata\\microsoft\\windows defender\\'
+# Where a program normally lives: Program Files, or a folder under Windows but
+# not C:\Windows itself, where remote execution tools drop theirs. Users can
+# write to the Windows folders listed second. Defender runs from its own
+# ProgramData folder, which only administrators can write to.
+$SystemFolder = '^c:\\(program files|program files \(x86\)|windows\\[^\\]+)\\|^c:\\programdata\\microsoft\\windows defender\\'
+$OpenWindowsFolder = '^c:\\windows\\(temp|tasks|tracing|debug|system32\\tasks|system32\\spool\\drivers\\color)\\'
+$Variables = @{
+    '%systemdrive%' = 'c:'; '%systemroot%' = 'c:\windows'; '%windir%' = 'c:\windows'
+    '%comspec%' = 'c:\windows\system32\cmd.exe'
+    '%programfiles%' = 'c:\program files'; '%programw6432%' = 'c:\program files'
+    '%programfiles(x86)%' = 'c:\program files (x86)'
+    '%commonprogramfiles%' = 'c:\program files\common files'
+    '%commonprogramfiles(x86)%' = 'c:\program files (x86)\common files'
+}   # anything else, %temp% or %programdata%, is an unusual place
+
 # Ids are only unique inside a log: System has an event 1 of its own.
 $LogOf = @{ 1 = '*Sysmon*'; 1102 = 'Security'; 4624 = 'Security'; 4625 = 'Security'
     4688 = 'Security'; 4698 = 'Security'; 7045 = 'System' }
@@ -60,6 +76,7 @@ $LogOf = @{ 1 = '*Sysmon*'; 1102 = 'Security'; 4624 = 'Security'; 4625 = 'Securi
 function Get-Field {
     # A field of the event, '' when it is absent or Windows wrote '-'.
     param($Event, [string]$Name)
+    if ($null -eq $Event.Data) { return '' }
     $p = $Event.Data.PSObject.Properties[$Name]
     if ($null -eq $p -or $null -eq $p.Value -or [string]$p.Value -eq '-') { return '' }
     return ([string]$p.Value).Trim()
@@ -75,7 +92,7 @@ function New-TriageAlert {
         [string]$SourceIp = '', [string]$Evidence = '')
     if ($Evidence.Length -gt 1000) { $Evidence = $Evidence.Substring(0, 1000) + '...' }
     [pscustomobject][ordered]@{
-        timestamp    = $Event.Time.ToString('yyyy-MM-ddTHH:mm:ss')
+        timestamp    = $Event.Time.ToString('yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
         host         = $Event.Computer
         signature    = $Signature
         severity     = $Severity
@@ -86,50 +103,79 @@ function New-TriageAlert {
     }
 }
 
+function Split-CommandLine {
+    # Arguments as Windows splits them: on spaces, except between quotes, and
+    # the quotes themselves are dropped, so -e"n"c is -enc.
+    param([string]$CommandLine)
+    foreach ($m in [regex]::Matches($CommandLine, '(?:[^\s"]|"[^"]*(?:"|$))+')) { $m.Value.Replace('"', '') }
+}
+
 function ConvertFrom-EncodedCommand {
     <# The decoded text of a -EncodedCommand argument, or $null. PowerShell
-       takes any prefix of the parameter name, "ec", and -, / or a typographic
-       dash in front, so all of them count. The binary's name is not checked:
-       a renamed powershell.exe decodes the same way. #>
-    param([string]$CommandLine)
-    $dash = '[-/\u2013\u2014\u2015]'
-    foreach ($m in [regex]::Matches($CommandLine, "(?:^|[\s""'])$dash([A-Za-z]+)[\s:]+[""']?([A-Za-z0-9+/]{16,}={0,2})")) {
-        $name = $m.Groups[1].Value.ToLowerInvariant()
-        if ($name -ne 'ec' -and -not 'encodedcommand'.StartsWith($name)) { continue }
-        try { $bytes = [Convert]::FromBase64String($m.Groups[2].Value) } catch { continue }
-        if ($bytes.Length -lt 2) { continue }
-        $text = [System.Text.Encoding]::Unicode.GetString($bytes)
-        # Any base64 decodes to something. A command is mostly plain text.
-        $plain = [regex]::Matches($text, '[\x09\x0a\x0d\x20-\x7e]').Count
-        if ($plain / $text.Length -ge 0.8) { return $text.Trim() }
+       takes any prefix of the parameter name, "ec", and one or two dashes,
+       a typographic dash or a slash in front. #>
+    param([string]$CommandLine, [switch]$Nested)
+    $arguments = @(Split-CommandLine $CommandLine)
+    for ($i = 0; $i -lt $arguments.Count; $i++) {
+        $argument = $arguments[$i]
+        if ($argument -match '^(?:[-\u2013\u2014\u2015]{1,2}|/)([a-z]+)$' -and $i + 1 -lt $arguments.Count) {
+            $name = $Matches[1].ToLowerInvariant()
+            if ($name -eq 'ec' -or 'encodedcommand'.StartsWith($name)) {
+                try { $bytes = [Convert]::FromBase64String($arguments[$i + 1]) } catch { continue }
+                $text = [System.Text.Encoding]::Unicode.GetString($bytes)
+                # Any base64 decodes to something. Three plain characters in a
+                # row is a word; random bytes almost never give one.
+                if ($text -match '[\x20-\x7e]{3}') { return $text.Trim() }
+            }
+        } elseif (-not $Nested -and $argument -match '\s') {
+            # cmd /c "powershell -enc ..." is one argument.
+            $inner = ConvertFrom-EncodedCommand $argument -Nested
+            if ($null -ne $inner) { return $inner }
+        }
     }
     return $null
 }
 
 function Find-EncodedCommand {
     param([object[]]$Events)
-    $seen = @{}   # host and command line -> the last event reported
+    $seen = @{}   # host and decoded text -> time of the last alert
     foreach ($e in $Events) {
         if ($e.Id -ne 4688 -and $e.Id -ne 1) { continue }
-        $commandLine = Get-Field $e 'CommandLine'
-        $decoded = ConvertFrom-EncodedCommand $commandLine
+        $decoded = ConvertFrom-EncodedCommand (Get-Field $e 'CommandLine')
         if ($null -eq $decoded) { continue }
 
-        # A host with Sysmon and process auditing logs one process twice.
-        $key = "$($e.Computer)|$commandLine"
-        $last = $seen[$key]
-        if ($last -and $last.Id -ne $e.Id -and ($e.Time - $last.Time).TotalSeconds -le 2) { continue }
-        $seen[$key] = $e
+        # Sysmon and process auditing log one process twice, and a command that
+        # goes through cmd.exe shows up in both processes.
+        $key = "$($e.Computer)|$decoded"
+        if ($seen.ContainsKey($key) -and ($e.Time - $seen[$key]).TotalSeconds -le 2) { continue }
+        $seen[$key] = $e.Time
 
         $parentField = 'ParentImage'
         if ($e.Id -eq 4688) { $parentField = 'ParentProcessName' }
         $parent = Get-Leaf (Get-Field $e $parentField)
         $severity = 'medium'; $what = 'Encoded PowerShell command'
-        if ($decoded -match $RunsMoreCode) { $severity = 'high'; $what = 'Encoded PowerShell command that runs downloaded or packed code' }
+        # A backtick inside a word changes nothing for PowerShell.
+        if ($decoded.Replace('`', '') -match $RunsMoreCode) { $severity = 'high'; $what = 'Encoded PowerShell command that downloads or runs more code' }
+        if ($parent -match $Java) { $severity = 'high'; $what = "Encoded PowerShell command started by $parent" }
         if ($parent -match $ServerOrOffice) { $severity = 'critical'; $what = "Encoded PowerShell command started by $parent" }
         New-TriageAlert -Event $e -Signature $what -Severity $severity -Technique 'T1059' `
             -Evidence ("parent: {0}; decoded: {1}" -f $parent, $decoded)
     }
+}
+
+function Get-Account {
+    # The account name alone. A failed logon keeps the name as it was typed,
+    # user@domain or DOMAIN\user; a successful one has the short name.
+    param($Event)
+    return ((Get-Field $Event 'TargetUserName') -replace '^.*\\', '' -replace '@.*$', '').ToLowerInvariant()
+}
+
+function New-LogonAlert {
+    param($Logon, [bool]$Known)
+    $severity = 'critical'; $what = 'Successful logon after a password attack from the same address'
+    if ($Known) { $severity = 'high'; $what = 'Known account logged on after a password attack from the same address' }
+    New-TriageAlert -Event $Logon.Event -Severity $severity -Technique 'T1078' -SourceIp $Logon.Ip -Signature $what `
+        -Evidence ("account: {0}; logon type: {1}" -f $Logon.User, (Get-Field $Logon.Event 'LogonType'))
 }
 
 function Find-PasswordAttack {
@@ -139,52 +185,108 @@ function Find-PasswordAttack {
             $ip = (Get-Field $_ 'IpAddress') -replace '^::ffff:', ''
             if ($ip -and $ip -ne '::1' -and $ip -notlike '127.*') {
                 [pscustomobject]@{ Event = $_; Key = "$($_.Computer)|$ip"; Ip = $ip
-                    User = (Get-Field $_ 'TargetUserName').ToLowerInvariant(); Failed = $_.Id -eq 4625 }
+                    User = Get-Account $_; Failed = $_.Id -eq 4625 }
             }
         })
     foreach ($group in ($logons | Group-Object Key)) {
-        $recent = New-Object System.Collections.Generic.Queue[object]
-        $targets = @{}
-        $raised = $null      # time of the last alert for this source
-        $quietUntil = [DateTime]::MinValue
+        $failed = New-Object System.Collections.Generic.Queue[object]   # failures in the window
+        $worked = New-Object System.Collections.Generic.Queue[object]   # logons in the window
+        $count = @{}      # account -> failures in the window
+        $known = @{}      # accounts that logged on before the attack
+        $tried = @{}      # accounts that failed in the attack
+        $reported = @{}   # account -> time of its last alert
+        $raised = $null   # time of the last alert on this source
+        $sprayed = $false
         foreach ($l in $group.Group) {
             $now = $l.Event.Time
-            if (-not $l.Failed) {
-                if ($raised -and $targets.ContainsKey($l.User) -and ($now - $raised).TotalMinutes -le $SuccessWithinMinutes) {
-                    New-TriageAlert -Event $l.Event -Severity 'critical' -Technique 'T1078' -SourceIp $l.Ip `
-                        -Signature 'Successful logon after a password attack from the same address' `
-                        -Evidence ("account: {0}; logon type: {1}" -f $l.User, (Get-Field $l.Event 'LogonType'))
-                    $targets.Remove($l.User)   # once per account
-                }
-                continue
+            while ($failed.Count -and ($now - $failed.Peek().Event.Time) -gt $window) {
+                $old = $failed.Dequeue().User
+                if ($count[$old] -gt 1) { $count[$old]-- } else { $count.Remove($old) }
             }
-            $recent.Enqueue($l)
-            while (($now - $recent.Peek().Event.Time) -gt $window) { [void]$recent.Dequeue() }
-            if ($raised) { $targets[$l.User] = $true }
-            if ($now -lt $quietUntil) { continue }
+            while ($worked.Count -and ($now - $worked.Peek().Event.Time) -gt $window) { 
+                $u = $worked.Dequeue().User
+                if (-not $reported.ContainsKey($u)) { $known[$u] = $true }
+            }
+            if ($raised -and ($now - $raised).TotalMinutes -gt $SuccessWithinMinutes) {
+                $raised = $null; $sprayed = $false; $tried = @{}; $reported = @{}
+            }
 
-            $users = @($recent | ForEach-Object { $_.User } | Sort-Object -Unique)
-            $worst = $recent | Group-Object User | Sort-Object Count -Descending | Select-Object -First 1
-            $signature = $null
-            if ($users.Count -ge $SprayAccounts) { $signature = 'Password spray' }
-            elseif ($worst.Count -ge $BruteFailures) { $signature = 'Password brute force' }
-            if ($signature) {
-                foreach ($u in $users) { $targets[$u] = $true }
+            $hits = @()
+            if ($l.Failed) {
+                $failed.Enqueue($l)
+                $count[$l.User] = 1 + [int]$count[$l.User]
+                if ($raised) { $tried[$l.User] = $true }
+                # One alert per window, not one per failure.
+                if ($raised -and ($now - $raised) -lt $window) { continue }
+
+                $spray = $count.Count -ge $SprayAccounts
+                if (-not $spray -and $count[$l.User] -lt $BruteFailures) { continue }
+                foreach ($u in $count.Keys) { $tried[$u] = $true }
                 $raised = $now
-                $quietUntil = $now + $window   # one alert per window, not one per failure
-                New-TriageAlert -Event $l.Event -Severity 'medium' -Technique 'T1110' -SourceIp $l.Ip -Signature $signature `
-                    -Evidence ("{0} failures on {1} accounts in {2} minutes" -f $recent.Count, $users.Count, $WindowMinutes)
+                if ($spray) {
+                    $sprayed = $true
+                    $signature = 'Password spray'
+                    $evidence = "{0} failures on {1} accounts in {2} minutes" -f $failed.Count, $count.Count, $WindowMinutes
+                } else {
+                    $signature = 'Password brute force'
+                    $evidence = "{0} failures on {1} in {2} minutes" -f $count[$l.User], $l.User, $WindowMinutes
+                }
+                New-TriageAlert -Event $l.Event -Severity 'medium' -Technique 'T1110' -SourceIp $l.Ip -Signature $signature -Evidence $evidence
+                # The right password may have worked before the threshold.
+                $first = $failed.Peek().Event.Time
+                foreach ($w in $worked) { if ($w.Event.Time -lt $first) { $known[$w.User] = $true } else { $hits += $w } }
+            } else {
+                if ($l.User -eq 'anonymous logon' -or $l.User -like '*$') { continue }   # not a person's password
+                $worked.Enqueue($l)
+                if ($raised) { $hits = @($l) }
+            }
+            foreach ($h in $hits) {
+                # In a spray the account with the right password never fails, so
+                # any logon close to it counts. Otherwise it has to be an
+                # account the attack tried.
+                $close = $sprayed -and ($h.Event.Time - $raised) -le $window
+                if (-not $reported.ContainsKey($h.User) -and ($close -or $tried.ContainsKey($h.User))) {
+                    $reported[$h.User] = $true
+                    New-LogonAlert $h ($known.ContainsKey($h.User))
+                }
             }
         }
     }
 }
 
-function Test-SuspiciousCommand {
-    # Why a persisted command line is worth a look, or '' when it is not.
+function Resolve-CommandPath {
+    # One spelling per path: lower case, backslashes, variables replaced.
+    param([string]$FilePath)
+    $p = $FilePath.Trim().Trim('"').ToLowerInvariant().Replace('/', '\')
+    foreach ($name in $Variables.Keys) { $p = $p.Replace($name, $Variables[$name]) }
+    $p = $p -replace '^\\\\\?\\unc\\', '\\' -replace '^\\(\?\?|\\\?|\\\.)\\', '' -replace '^\\systemroot\\', 'c:\windows\'
+    return $p -replace '\\progra~1\\', '\program files\' -replace '\\progra~2\\', '\program files (x86)\' -replace '\\progra~3\\', '\programdata\'
+}
+
+function Split-Executable {
+    # The program of a command line. Services often leave a path with spaces
+    # unquoted, so the first program extension ends it.
     param([string]$CommandLine)
-    if ($null -ne (ConvertFrom-EncodedCommand $CommandLine)) { return 'encoded command' }
-    if ($CommandLine -match $WritableFolder -and $CommandLine -notmatch $AdminOnlyFolder) { return 'runs from a user-writable folder' }
-    if ($CommandLine -match $Interpreter) { return 'runs a script interpreter' }
+    $c = $CommandLine.Trim()
+    if ($c -match '^"([^"]+)"') { return $Matches[1] }
+    $first = ($c -split '\s')[0]
+    if ((Get-Leaf $first) -match $Interpreter) { return $first }
+    if ($c -match '^(.+?\.(?:exe|com|bat|cmd|scr|sys|ps1|vbs|js|pif))(?=[\s/"]|$)') { return $Matches[1] }
+    return $first
+}
+
+function Test-SuspiciousCommand {
+    # Why a persisted command is worth a look, or '' when it is not. Only the
+    # program is judged: a log file in ProgramData is no reason.
+    param([string]$Program, [string]$CommandLine)
+    if ($null -ne (ConvertFrom-EncodedCommand $CommandLine)) { return 'holds an encoded command' }
+    $path = Resolve-CommandPath $Program
+    if ((Get-Leaf $path) -match $Interpreter) { return 'starts a script interpreter' }
+    if ($path.StartsWith('\\')) { return 'runs from a network share' }
+    if ($path -match '(^|\\)\.\.\\') { return 'runs from an unusual folder' }   # hides where it goes
+    # A bare name, or a driver path relative to the Windows folder.
+    if ($path -notmatch '^([a-z]:|%)') { return '' }
+    if ($path -notmatch $SystemFolder -or $path -match $OpenWindowsFolder) { return 'runs from an unusual folder' }
     return ''
 }
 
@@ -193,23 +295,24 @@ function Find-Persistence {
     foreach ($e in $Events) {
         if ($e.Id -eq 7045) {
             $cmd = Get-Field $e 'ImagePath'
-            $why = Test-SuspiciousCommand $cmd
+            $why = Test-SuspiciousCommand (Split-Executable $cmd) $cmd
             if ($why) {
                 New-TriageAlert -Event $e -Severity 'high' -Technique 'T1543' -Signature "New service $why" `
                     -Evidence ("service: {0}; command: {1}" -f (Get-Field $e 'ServiceName'), $cmd)
             }
         } elseif ($e.Id -eq 4698) {
-            $content = Get-Field $e 'TaskContent'
-            $parts = foreach ($tag in 'Command', 'Arguments') {
-                foreach ($m in [regex]::Matches($content, "(?s)<$tag>(.*?)</$tag>")) {
-                    [System.Net.WebUtility]::HtmlDecode($m.Groups[1].Value)
+            # A task can hold several actions, each with a command of its own.
+            foreach ($m in [regex]::Matches((Get-Field $e 'TaskContent'), '(?s)<Exec\b[^>]*>(.*?)</Exec>')) {
+                $program, $arguments = foreach ($tag in 'Command', 'Arguments') {
+                    [System.Net.WebUtility]::HtmlDecode([regex]::Match($m.Groups[1].Value, "(?s)<$tag>(.*?)</$tag>").Groups[1].Value)
                 }
-            }
-            $cmd = $parts -join ' '
-            $why = Test-SuspiciousCommand $cmd
-            if ($why) {
-                New-TriageAlert -Event $e -Severity 'high' -Technique 'T1053' -Signature "New scheduled task $why" `
-                    -Evidence ("task: {0}; command: {1}" -f (Get-Field $e 'TaskName'), $cmd)
+                $cmd = "$program $arguments".Trim()
+                $why = Test-SuspiciousCommand $program $cmd
+                if ($why) {
+                    New-TriageAlert -Event $e -Severity 'high' -Technique 'T1053' -Signature "New scheduled task $why" `
+                        -Evidence ("task: {0}; command: {1}" -f (Get-Field $e 'TaskName'), $cmd)
+                    break   # one alert per task
+                }
             }
         } elseif ($e.Id -eq 1102) {
             New-TriageAlert -Event $e -Severity 'high' -Technique 'T1070' -Signature 'Security audit log cleared' `

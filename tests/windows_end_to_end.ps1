@@ -34,10 +34,13 @@ Invoke-Checked schtasks @('/create', '/f', '/tn', $mark, '/sc', 'once', '/st', '
 Invoke-Checked schtasks @('/delete', '/f', '/tn', $mark)
 New-Service -Name $mark -BinaryPathName 'C:\Users\Public\none.exe' -StartupType Disabled | Out-Null
 Invoke-Checked sc.exe @('delete', $mark)
+# A control character in a command line, which XML does not allow.
+Invoke-Checked cmd.exe @('/c', "rem ctl$mark$([char]1)end")
 Start-Sleep -Seconds 5
 
 function Assert-Found {
     param([string]$Json, [string]$Label)
+    if (-not (Select-String -Quiet -SimpleMatch "ctl$mark" $Json)) { throw "${Label}: the event with a control character is missing" }
     $alerts = Join-Path $work "$Label-alerts.json"
     & (Join-Path $hunt 'Invoke-WindowsHunt.ps1') -Path $Json -OutFile $alerts
     $mine = @(Get-Content -Raw $alerts | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.raw -like "*$mark*" })
@@ -47,8 +50,9 @@ function Assert-Found {
         if ($n -ne 1) { throw "${Label}: $technique found $n times, expected 1" }
     }
     # Exit code 1 means a Critical incident, which the runner's own events could be.
-    & python -m triage.cli $alerts | Out-Host
-    if ($LASTEXITCODE -gt 1) { throw "triage failed with $LASTEXITCODE" }
+    $report = & python -m triage.cli $alerts
+    $report | Out-Host
+    if ("$report" -notmatch 'correlated into') { throw 'triage gave no report' }
 }
 
 $live = Join-Path $work 'live.json'
