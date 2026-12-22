@@ -85,7 +85,7 @@ triage alerts.json --html dash.html --json out.json --kql hunt.kql
 | Flag | Default | What it does |
 |---|---|---|
 | `--window MIN` | 30 | quiet gap after which a new incident starts on the same host |
-| `--pivot-src-ip` | off | merge incidents on different hosts that share an external source IP and overlap in time |
+| `--pivot-src-ip` | off | merge incidents on different hosts that share an external address (the source of an attack or the destination of an outbound alert) and overlap in time |
 | `--format` | auto | `json`, `csv` or `suricata`; auto sniffs the file |
 | `--json FILE` | | machine-readable report |
 | `--html FILE` | | self-contained dashboard |
@@ -109,16 +109,36 @@ datasets carry their labels in the same file.
 records become alerts (Sigma rules see every record, see below). Severity 1 to 4 maps to Critical to Low. The ATT&CK id is taken from
 the rule metadata (`mitre_technique_id`, which ET Open rules carry) or, failing
 that, from a `T1234` token in the signature. Sub-techniques roll up to the
-parent. The attacked host is `dest_ip` unless the record has a `host` field.
+parent. An alert is filed under the machine it is about: `dest_ip` when the
+traffic comes in or stays inside, `src_ip` when an internal host talks to an
+external one (exfiltration, a beacon), or the `host` field when there is one.
+A transfer out then joins the web shell that caused it, when both fall in the
+same time window.
 
 ## How it decides
 
 **Correlation** is host plus time window: alerts on one host keep joining the
 same incident until there is a quiet gap longer than the window. With
 `--pivot-src-ip`, a second pass unions incidents on different hosts that
-share a non-internal source IP and overlap in time. RFC 1918, loopback and
+share an external address and overlap in time: one attacker hitting several
+hosts, or several hosts calling one command server. RFC 1918, loopback and
 link-local addresses are never pivoted on, otherwise a proxy or a jump host
 would glue the whole estate into one incident.
+
+Filing an outbound alert under the internal host has a cost, pinned by tests:
+
+- A sensor behind a proxy or a NAT gateway sees one internal source for
+  everybody, so the outbound alerts of unrelated users share one incident and
+  can add up to a Critical. Put the sensor on the client side of the proxy, or
+  give the records a `host` field.
+- A background scan of a server and its nightly backup ten minutes later are
+  now one incident with two tactics, a High, where they were two Mediums.
+- Two hosts sending data to one address are two incidents unless
+  `--pivot-src-ip` is on. They used to share one, filed under that address.
+- With `--pivot-src-ip`, hosts that alert on one popular destination in the same
+  window (a public resolver, a SaaS, a CDN) are joined too, on JSON and CSV
+  input as well. A Critical on one of them then covers them all. Multicast and
+  broadcast addresses are left out.
 
 **Scoring** is explainable on purpose: base points from the worst alert
 (Info 5, Low 15, Medium 35, High 60, Critical 80), +8 per additional ATT&CK
@@ -207,11 +227,11 @@ http line) does count, so more matches can never lower a score. Tactics and
 volume still count every alert, so a Sigma rule that tags another tactic
 still lifts the cap. On JSON or CSV input every record is already an alert,
 so a `product: triage` rule can lift the cap only by adding a tactic. This is a
-downgrade on the eve sample:
-with the rules loaded, the exfiltration incident went from 64 (High) to 59
-(Medium), and it is a real attack step (see the runbook). No incident score
-in the benchmark changed, so the benchmark does not measure this rule either
-way.
+downgrade for a lone alert: on the eve sample it took a real exfiltration
+step from 64 (High) to 59 (Medium) until outbound alerts were filed under the
+internal host, which put that step in the Critical incident it belongs to (see
+the runbook). No incident score in the benchmark changed, so the benchmark
+does not measure this rule either way.
 
 ## Into Sentinel
 
@@ -242,7 +262,8 @@ and you know what you broke.
 triage/
   models.py      Alert and Incident
   parsers.py     JSON, CSV, Suricata EVE
-  correlator.py  host+time grouping, src_ip pivot
+  net.py         internal ranges, which end of a record is the asset
+  correlator.py  host+time grouping, external address pivot
   scorer.py      risk score and severity
   mitre.py       technique -> tactic
   report.py      terminal, JSON, HTML, KQL
@@ -251,7 +272,7 @@ triage/
 rules/           Sigma rules: suricata/ for EVE, triage/ for JSON and CSV alerts
 bench/           labelled datasets, generator, evaluator, RESULTS.md
 docs/RUNBOOK.md  incident response with triage, NIST SP 800-61r3, one replayed incident
-tests/           112 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
+tests/           137 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 ```
 
 ## Next
@@ -261,9 +282,8 @@ tests/           112 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 - Correlate on technique chains, not only on host and source IP, to catch
   slow intrusions that stay under the time window.
 - Streaming mode for a live `eve.json`.
-- A finding from the replay in [`docs/RUNBOOK.md`](docs/RUNBOOK.md): an
-  outbound EVE alert is filed under the external address (the `dest_ip`), so
-  exfiltration lands in its own incident, now at Medium.
+- The labelled benchmark has no outbound alert, so it cannot measure host
+  attribution. Add outbound chains and outbound noise (proxy, backups).
 - Sigma correlation rules (`event_count`, `temporal`), which would express the
   multi-stage chains directly.
 

@@ -13,28 +13,11 @@ prioritization signal on its own.
 
 from __future__ import annotations
 
-import ipaddress
 from datetime import timedelta
 
 from . import mitre
 from .models import Alert, Incident
-
-_INTERNAL = [
-    ipaddress.ip_network(n)
-    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
-              "169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128")
-]
-
-
-def _is_private(ip: str) -> bool:
-    """RFC 1918 / loopback / link-local only. Deliberately not
-    ipaddress.is_private, which also flags documentation ranges such as
-    203.0.113.0/24 that show up in lab data and samples."""
-    try:
-        addr = ipaddress.ip_address(ip)
-    except ValueError:
-        return True  # unparsable: treat as internal, never pivot on it
-    return any(addr in n for n in _INTERNAL)
+from .net import external_peer
 
 
 class Correlator:
@@ -42,8 +25,9 @@ class Correlator:
         # Alerts on one host within this gap belong to the same incident.
         self.window = timedelta(minutes=window_minutes)
         # Second pass: merge incidents on different hosts that share an
-        # external source IP and overlap in time. That is what lateral
-        # movement and a scanner sweeping a subnet look like.
+        # external address and overlap in time. That is what a scanner
+        # sweeping a subnet and two hosts calling one command server look
+        # like.
         self.pivot_src_ip = pivot_src_ip
 
     def correlate(self, alerts: list[Alert]) -> list[Incident]:
@@ -77,10 +61,12 @@ class Correlator:
         return incidents
 
     def _merge_by_src_ip(self, incidents: list[Incident]) -> list[Incident]:
-        """Union-find over incidents: two incidents join if they share a
-        non-empty src_ip and their time spans are within one window of each
-        other. Internal/private sources are not pivoted on, otherwise a
-        proxy or a jump host would glue everything together."""
+        """Union-find over incidents: two incidents join if they share an
+        external address and their time spans are within one window of each
+        other. The address is the source of an inbound alert or the
+        destination of an outbound one: one attacker, or one command server.
+        Internal addresses are not pivoted on, otherwise a proxy or a jump
+        host would glue everything together."""
         parent = list(range(len(incidents)))
 
         def find(i: int) -> int:
@@ -93,7 +79,7 @@ class Correlator:
             parent[find(a)] = find(b)
 
         ips = [
-            {a.src_ip for a in inc.alerts if a.src_ip and not _is_private(a.src_ip)}
+            {external_peer(a.src_ip, a.dst_ip) for a in inc.alerts} - {""}
             for inc in incidents
         ]
         for i in range(len(incidents)):

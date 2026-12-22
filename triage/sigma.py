@@ -48,6 +48,7 @@ from typing import Any, Callable, Optional
 
 from . import mitre
 from .models import Alert, Severity
+from .net import eve_host
 from .parsers import _parse_ts, detect_format, eve_records
 
 # Sigma level -> triage severity. The two scales line up one to one.
@@ -747,7 +748,7 @@ def to_alert(rule: Rule, rec: dict, source: str) -> Alert:
     if "timestamp" not in rec:
         raise ValueError(f"record matched Sigma rule {rule.title!r} but has no timestamp")
     if source == "suricata":
-        host = rec.get("host") or rec.get("dest_ip", "unknown")
+        host = eve_host(rec)
         src, dst = rec.get("src_ip", ""), rec.get("dest_ip", "")
     else:
         host = rec.get("host", "unknown")
