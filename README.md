@@ -109,7 +109,11 @@ datasets carry their labels in the same file.
 records become alerts (Sigma rules see every record, see below). Severity 1 to 4 maps to Critical to Low. The ATT&CK id is taken from
 the rule metadata (`mitre_technique_id`, which ET Open rules carry) or, failing
 that, from a `T1234` token in the signature. Sub-techniques roll up to the
-parent. The attacked host is `dest_ip` unless the record has a `host` field.
+parent. An alert is filed under the machine it is about: `dest_ip` when the
+traffic comes in or stays inside, `src_ip` when an internal host talks to an
+external one (exfiltration, a beacon), or the `host` field when there is one.
+That is what puts a transfer out in the same incident as the web shell that
+caused it.
 
 ## How it decides
 
@@ -207,11 +211,11 @@ http line) does count, so more matches can never lower a score. Tactics and
 volume still count every alert, so a Sigma rule that tags another tactic
 still lifts the cap. On JSON or CSV input every record is already an alert,
 so a `product: triage` rule can lift the cap only by adding a tactic. This is a
-downgrade on the eve sample:
-with the rules loaded, the exfiltration incident went from 64 (High) to 59
-(Medium), and it is a real attack step (see the runbook). No incident score
-in the benchmark changed, so the benchmark does not measure this rule either
-way.
+downgrade for a lone alert: on the eve sample it took a real exfiltration
+step from 64 (High) to 59 (Medium) until outbound alerts were filed under the
+internal host, which put that step in the Critical incident it belongs to (see
+the runbook). No incident score in the benchmark changed, so the benchmark
+does not measure this rule either way.
 
 ## Into Sentinel
 
@@ -251,7 +255,7 @@ triage/
 rules/           Sigma rules: suricata/ for EVE, triage/ for JSON and CSV alerts
 bench/           labelled datasets, generator, evaluator, RESULTS.md
 docs/RUNBOOK.md  incident response with triage, NIST SP 800-61r3, one replayed incident
-tests/           112 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
+tests/           126 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 ```
 
 ## Next
@@ -261,9 +265,8 @@ tests/           112 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
 - Correlate on technique chains, not only on host and source IP, to catch
   slow intrusions that stay under the time window.
 - Streaming mode for a live `eve.json`.
-- A finding from the replay in [`docs/RUNBOOK.md`](docs/RUNBOOK.md): an
-  outbound EVE alert is filed under the external address (the `dest_ip`), so
-  exfiltration lands in its own incident, now at Medium.
+- `--pivot-src-ip` joins hosts attacked by the same external address. Do the
+  same for hosts that send data to one (a shared command server).
 - Sigma correlation rules (`event_count`, `temporal`), which would express the
   multi-stage chains directly.
 

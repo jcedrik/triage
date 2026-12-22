@@ -21,6 +21,7 @@ import re
 from datetime import datetime
 
 from .models import Alert, Severity
+from .net import eve_host
 
 
 def _parse_ts(value: str) -> datetime:
@@ -147,8 +148,9 @@ def eve_records(path: str):
 def parse_suricata_eve(path: str) -> list[Alert]:
     """Parse Suricata's eve.json (one JSON object per line).
 
-    Only event_type == "alert" records become alerts. The host is dest_ip
-    (the asset being attacked) unless a `host` field is present. The
+    Only event_type == "alert" records become alerts. The host is
+    chosen by net.eve_host: dest_ip for an inbound alert, src_ip for an
+    outbound one, or a `host` field when there is one. The
     technique id is read from the rule metadata when the rule carries one
     (ET Open and Sigma-derived rules do), otherwise from the signature text.
     """
@@ -172,7 +174,7 @@ def parse_suricata_eve(path: str) -> list[Alert]:
         technique = technique.split(".")[0] if technique else ""  # sub-techniques roll up
         alerts.append(Alert(
             timestamp=_parse_ts(ev["timestamp"]),
-            source_host=ev.get("host") or ev.get("dest_ip", "unknown"),
+            source_host=eve_host(ev),
             signature=al.get("signature", "unknown signature"),
             severity=_SURICATA_SEVERITY.get(int(al.get("severity", 3)), Severity.MEDIUM),
             technique_id=technique,

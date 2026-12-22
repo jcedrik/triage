@@ -13,28 +13,11 @@ prioritization signal on its own.
 
 from __future__ import annotations
 
-import ipaddress
 from datetime import timedelta
 
 from . import mitre
 from .models import Alert, Incident
-
-_INTERNAL = [
-    ipaddress.ip_network(n)
-    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
-              "169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128")
-]
-
-
-def _is_private(ip: str) -> bool:
-    """RFC 1918 / loopback / link-local only. Deliberately not
-    ipaddress.is_private, which also flags documentation ranges such as
-    203.0.113.0/24 that show up in lab data and samples."""
-    try:
-        addr = ipaddress.ip_address(ip)
-    except ValueError:
-        return True  # unparsable: treat as internal, never pivot on it
-    return any(addr in n for n in _INTERNAL)
+from .net import side
 
 
 class Correlator:
@@ -93,7 +76,7 @@ class Correlator:
             parent[find(a)] = find(b)
 
         ips = [
-            {a.src_ip for a in inc.alerts if a.src_ip and not _is_private(a.src_ip)}
+            {a.src_ip for a in inc.alerts if side(a.src_ip) == "external"}
             for inc in incidents
         ]
         for i in range(len(incidents)):
