@@ -20,6 +20,7 @@ flowchart LR
     S1[triage JSON] --> P[Parsers]
     S2[CSV export] --> P
     S3[Suricata eve.json] --> P
+    W[Windows event logs] --> H[PowerShell hunts] --> S1
     S1 --> SG
     S2 --> SG
     S3 --> SG[Sigma engine<br/>rules/*.yml, every EVE record]
@@ -239,6 +240,79 @@ internal host, which put that step in the Critical incident it belongs to (see
 the runbook). No incident score in the benchmark changed, so the benchmark
 does not measure this rule either way.
 
+## Windows hunts
+
+A network sensor does not see a password that worked, a decoded command or a
+new service. Two PowerShell scripts in [`hunt/`](hunt/) look for those in the
+Windows event logs and write the hits as triage alerts:
+
+```powershell
+.\hunt\Export-WindowsEvents.ps1 -Hours 24 -OutFile web-01.json    # on the host, or -EvtxPath for copied logs
+.\hunt\Invoke-WindowsHunt.ps1 -Path web-01.json -OutFile alerts.json
+triage alerts.json
+```
+
+If Windows refuses to run them, start them with `powershell -ExecutionPolicy Bypass -File`.
+
+| Hunt | Events | What raises an alert | ATT&CK |
+|---|---|---|---|
+| Encoded commands | 4688, Sysmon 1 | an `-EncodedCommand` argument, decoded, whatever the program is called. Medium; High if the text holds a word from a list of ways to download or run more code, or if Java started it; Critical if a web server, SQL Server or an Office program did | T1059 |
+| Password attacks | 4625, 4624 | failures from one address on one host within 10 minutes, on 8 accounts (spray) or 10 times on one (brute force): Medium. Then a logon from that address, within an hour on an account that failed, or within 10 minutes of a spray on any account: Critical, or High if the account had logged on from there before the first failure | T1110, T1078 |
+| Persistence | 7045, 4698, 1102 | a new service or scheduled task that starts a script interpreter, a file on a network share or a file in an unusual folder, or a cleared Security log: High | T1543, T1053, T1070 |
+
+An unusual folder is anything but Program Files, the folders under `C:\Windows`
+(minus a short list users can write to, like `Temp`) and Defender's own.
+
+The scripts only read the logs, and never run what they decode. The hunt runs
+on any platform, so the export can be copied off the host. The decoded command
+is in the `raw` field of the alert.
+
+[`samples/windows.json`](samples/windows.json) holds 120 invented events
+([the script that writes them](samples/make_windows_events.py)). The hunts keep
+6, and triage makes 2 incidents of them:
+
+```
+[CRITICAL] INC-0001  host=web-01.corp.example  risk=100/100  alerts=5
+   kill chain: Execution -> Persistence -> Defense Evasion -> Credential Access
+[MEDIUM] INC-0002  host=ws-14.corp.example  risk=37/100  alerts=1
+   kill chain: Execution
+```
+
+The Medium is an administrator's tool that encodes a harmless command. In CI
+the hunts run on PowerShell 7 and on Windows PowerShell 5.1. The Windows jobs
+also create a real encoded command, scheduled task and service, export the
+runner's own logs, live and as `.evtx`, and check that all three are found.
+
+What they miss:
+
+- 4688 only holds the command line if the audit policy says so, and 4698 needs
+  its own audit setting. The export reports a log it cannot read, but it cannot
+  tell a quiet log from a policy that is off.
+- An attack spread over many addresses or many hosts, slower than the window,
+  or that stops short of both thresholds: 7 accounts with 9 tries each raise
+  nothing. The thresholds are parameters. They were not tuned on real traffic.
+- Failed logons that record no address, and failures that only a domain
+  controller sees (4771, 4776).
+- The word list for downloads is a list. An obfuscated command stays Medium.
+- A file dropped where programs normally live, such as `System32`, and Windows
+  tools used as launchers (`forfiles`).
+- Tasks that start a COM handler instead of a program, and logs other than
+  Security being cleared.
+
+Where they are noisy:
+
+- Many people behind one address (a gateway, a VPN) can look like a spray, and
+  a service whose expired password gets fixed looks like a brute force that
+  worked. Both can be Critical if the export does not reach back to a logon from
+  before. Behind a gateway, everyone who logs on around the "spray" gets an alert.
+- Software that updates itself from a user's profile, OneDrive for example,
+  applications in a folder like `D:\Apps`, and administrators who use PsExec look
+  like persistence. Alone, such an alert is
+  capped at Medium by the scorer; next to another one, it is not.
+
+The hosts have their Windows names here and their addresses in a Suricata file,
+so triage does not join the two sources by itself.
+
 ## Into Sentinel
 
 `--kql` writes one hunting query per incident against the `SecurityAlert`
@@ -275,11 +349,12 @@ triage/
   report.py      terminal, JSON, HTML, KQL
   sigma.py       Sigma loader, condition parser, matcher
   cli.py
+hunt/            PowerShell: export Windows events, hunt them, write triage alerts
 rules/           Sigma rules: suricata/ for EVE, triage/ for JSON and CSV alerts
 bench/           labelled datasets, generator, evaluator, RESULTS.md
 docs/RUNBOOK.md  incident response with triage, NIST SP 800-61r3, one replayed incident
 docs/PYRAMID.md  the Sigma rules on the Pyramid of Pain, what silences each one
-tests/           175 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma
+tests/           201 tests: correlation, pivot, scoring cap, parsers, KQL, Sigma, Windows hunts
 ```
 
 ## Next
