@@ -1,6 +1,6 @@
 """Each shipped Sigma rule against the changes an attacker can make cheaply,
 in the order of the Pyramid of Pain. docs/PYRAMID.md states these results in
-a table; the last test keeps the two in step."""
+a table, and the last tests keep the two in step."""
 
 import copy
 import glob
@@ -9,11 +9,16 @@ import re
 
 import pytest
 
-from triage import sigma
+yaml = pytest.importorskip("yaml")
+
+from triage import sigma  # noqa: E402
 
 RULES = {os.path.basename(r.path): r for r in sigma.load_rules("rules").rules}
 
 EXTERNAL, OTHER_EXTERNAL, INTERNAL = "203.0.113.9", "198.51.100.77", "10.0.0.5"
+NAME = ("signature",)
+EVE_NAME, EVE_CATEGORY = ("alert", "signature"), ("alert", "category")
+SENSOR, RAW = "another sensor's alert", "raw HTTP log"
 
 
 def eve(signature, category, src, dst, technique=""):
@@ -27,87 +32,152 @@ def other(signature, src, dst):
             "signature": signature, "src_ip": src, "dst_ip": dst}
 
 
-# rule file -> (a record it matches, field holding the attacker's address,
-#               path of the text it reads, same attack described another way,
-#               does the rule still match that other description?)
-CASES = {
-    "suricata_http_hacktool_user_agent.yml": (
-        {"timestamp": "2026-06-13T02:00:00", "event_type": "http", "src_ip": EXTERNAL, "dest_ip": INTERNAL,
-         "http": {"hostname": "shop.example", "url": "/", "http_user_agent": "sqlmap/1.8.2#stable"}},
-        "src_ip", ("http", "http_user_agent"), "Mozilla/5.0", False),
-    "suricata_exfil_internal_to_external.yml": (
-        eve("ET EXFIL Large outbound transfer", "Exfiltration", INTERNAL, EXTERNAL),
-        "dest_ip", ("alert", "signature"), "ET POLICY Unusual upload volume", False),
-    "suricata_web_attack_allowed_from_external.yml": (
-        eve("ET WEB_SERVER SQL Injection", "Web Application Attack", EXTERNAL, INTERNAL),
-        "src_ip", ("alert", "signature"), "ET WEB_SERVER Path Traversal", True),
-    "suricata_webshell_activity.yml": (
-        eve("ET WEB_SERVER WebShell Generic", "Trojan Activity", EXTERNAL, INTERNAL, "T1505.003"),
-        "src_ip", ("alert", "signature"), "ET WEB_SERVER Suspicious POST to image folder", True),
-    "triage_brute_force_from_external_source.yml": (
-        other("SSH brute force attempt", EXTERNAL, INTERNAL),
-        "src_ip", ("signature",), "Many failed logons", False),
-    "triage_c2_beacon_to_external_destination.yml": (
-        other("Periodic C2 beacon", INTERNAL, EXTERNAL),
-        "dst_ip", ("signature",), "Regular outbound connections", False),
-    "triage_credential_dumping_tool_names.yml": (
-        other("Mimikatz detected", "", ""),
-        "src_ip", ("signature",), "LSASS memory read by unsigned process", True),
-}
-
-
-def put(record, path, value):
+def put(record, *changes):
     out = copy.deepcopy(record)
-    node = out
-    for key in path[:-1]:
-        node = node[key]
-    node[path[-1]] = value
+    for path, value in changes:
+        node = out
+        for key in path[:-1]:
+            node = node[key]
+        node[path[-1]] = value
     return out
 
 
-def matches(name, record):
-    return RULES[name].matches(record)
+HTTP = {"timestamp": "2026-06-13T02:00:00", "event_type": "http", "src_ip": EXTERNAL, "dest_ip": INTERNAL,
+        "http": {"hostname": "shop.example", "url": "/", "http_user_agent": "sqlmap/1.8.2#stable"}}
+UA = ("http", "http_user_agent")
+EXFIL = eve("ET EXFIL Large outbound transfer", "Exfiltration", INTERNAL, EXTERNAL)
+WEB = eve("ET WEB_SERVER SQL Injection", "Web Application Attack", EXTERNAL, INTERNAL)
+SHELL = eve("ET WEB_SERVER WebShell Generic", "Trojan Activity", EXTERNAL, INTERNAL, "T1505.003")
+NO_ID = (("alert", "metadata"), {})
+
+# What each rule is about, a record it matches, the field with the attacker's
+# address, changes it survives, changes to what it reads that silence it, and
+# ordinary records it must leave alone.
+CASES = {
+    "suricata_http_hacktool_user_agent.yml": dict(
+        level="Network artifact", reads=RAW, record=HTTP, address="src_ip",
+        survives=[[(UA, "sqlmap/9.9 (https://sqlmap.org)")], [(("http", "hostname"), "other.example")]],
+        silenced=[[(UA, "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")]],
+        ordinary=[[(UA, "curl/8.5.0")]]),
+    "triage_credential_dumping_tool_names.yml": dict(
+        level="Tool", reads=SENSOR, record=other("Mimikatz detected", "", ""), address="src_ip",
+        survives=[[(NAME, "LSASS memory read by unsigned process")]],
+        silenced=[[(NAME, "NTDS.dit copied from a shadow copy")]],
+        ordinary=[[(NAME, "Successful logon")]]),
+    "suricata_exfil_internal_to_external.yml": dict(
+        level="TTP", reads=SENSOR, record=EXFIL, address="dest_ip",
+        survives=[[(EVE_NAME, "ET EXFIL Archive posted to a paste site")]],
+        silenced=[[(EVE_NAME, "ET POLICY Unusual upload volume")]],
+        ordinary=[[(("dest_ip",), "10.0.0.77")]]),
+    "suricata_web_attack_allowed_from_external.yml": dict(
+        level="TTP", reads=SENSOR, record=WEB, address="src_ip",
+        survives=[[(EVE_NAME, "ET WEB_SERVER Path Traversal")]],
+        silenced=[[(EVE_CATEGORY, "Attempted Administrator Privilege Gain")]],
+        ordinary=[[(("alert", "action"), "blocked")], [(("src_ip",), "10.0.0.8")]]),
+    "suricata_webshell_activity.yml": dict(
+        level="TTP", reads=SENSOR, record=SHELL, address="src_ip",
+        survives=[[(EVE_NAME, "ET WEB_SERVER Suspicious POST to image folder")], [NO_ID]],
+        silenced=[[(EVE_NAME, "ET WEB_SERVER Suspicious POST to image folder"), NO_ID]],
+        ordinary=[[(EVE_NAME, "ET INFO Session Traversal"), NO_ID]]),
+    "triage_brute_force_from_external_source.yml": dict(
+        level="TTP", reads=SENSOR, record=other("SSH brute force attempt", EXTERNAL, INTERNAL), address="src_ip",
+        survives=[[(NAME, "RDP brute force")]],
+        silenced=[[(NAME, "Many failed logons")]],
+        ordinary=[[(("src_ip",), "10.0.0.8")], [(NAME, "Successful logon")]]),
+    "triage_c2_beacon_to_external_destination.yml": dict(
+        level="TTP", reads=SENSOR, record=other("Periodic C2 beacon", INTERNAL, EXTERNAL), address="dst_ip",
+        survives=[[(NAME, "DNS beaconing")]],
+        silenced=[[(NAME, "Regular outbound connections")]],
+        ordinary=[[(("dst_ip",), "10.0.0.77")], [(NAME, "Software update")]]),
+}
+
+each_rule = pytest.mark.parametrize("name", sorted(CASES))
 
 
-@pytest.mark.parametrize("name", sorted(CASES))
-def test_rule_matches_its_case_and_survives_a_new_address(name):
-    record, address, _, _, _ = CASES[name]
-    assert matches(name, record)
-    assert matches(name, put(record, (address,), OTHER_EXTERNAL))
+@each_rule
+def test_matches_its_case_and_survives_a_new_external_address(name):
+    case, rule = CASES[name], RULES[name]
+    assert rule.matches(case["record"])
+    assert rule.matches(put(case["record"], ((case["address"],), OTHER_EXTERNAL)))
 
 
-def test_the_user_agent_rule_survives_a_new_domain_and_tool_version():
-    name = "suricata_http_hacktool_user_agent.yml"
-    record = CASES[name][0]
-    assert matches(name, put(record, ("http", "hostname"), "other.example"))
-    assert matches(name, put(record, ("http", "http_user_agent"), "sqlmap/9.9 (https://sqlmap.org)"))
+@each_rule
+def test_changes_it_survives(name):
+    for change in CASES[name]["survives"]:
+        assert RULES[name].matches(put(CASES[name]["record"], *change)), change
 
 
-@pytest.mark.parametrize("name", sorted(CASES))
-def test_same_attack_described_another_way(name):
-    record, _, path, text, still = CASES[name]
-    assert matches(name, put(record, path, text)) is still
+@each_rule
+def test_changes_that_silence_it(name):
+    assert CASES[name]["silenced"]
+    for change in CASES[name]["silenced"]:
+        assert not RULES[name].matches(put(CASES[name]["record"], *change)), change
+
+
+@each_rule
+def test_ordinary_records_do_not_match(name):
+    # A rule that matched everything would survive any change.
+    assert CASES[name]["ordinary"]
+    for change in CASES[name]["ordinary"]:
+        assert not RULES[name].matches(put(CASES[name]["record"], *change)), change
+
+
+def doc_rows():
+    with open("docs/PYRAMID.md", encoding="utf-8") as fh:
+        return {m.group(1): [c.strip() for c in m.group(0).strip("|\n").split("|")]
+                for m in re.finditer(r"^\| `([\w.]+\.yml)` \|.*$", fh.read(), re.M)}
 
 
 def test_every_rule_has_a_case_and_a_row_that_agrees():
     files = {os.path.basename(p) for p in glob.glob("rules/**/*.yml", recursive=True)}
-    assert files == set(CASES) == set(RULES)
-    with open("docs/PYRAMID.md", encoding="utf-8") as fh:
-        rows = {m.group(1): [c.strip() for c in m.group(0).strip("|\n").split("|")]
-                for m in re.finditer(r"^\| `([\w.]+\.yml)` \|.*$", fh.read(), re.M)}
-    assert set(rows) == files
-    for name, cells in rows.items():
-        assert cells[-2] == "yes", name                                    # new address
-        assert cells[-1] == ("yes" if CASES[name][4] else "no"), name      # other description
-        assert cells[1] in ("Network artifact", "Tool", "TTP"), name
+    rows = doc_rows()
+    assert files == set(CASES) == set(RULES) == set(rows)
+    for name, (_, level, reads, address, _) in rows.items():
+        # Level and source are judgments, written down once here and once there.
+        assert (level, reads, address) == (CASES[name]["level"], CASES[name]["reads"], "yes"), name
+
+
+# ---- no indicator from the bottom of the pyramid ----
+
+OURS = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+INDICATOR_FIELD = re.compile(r"hostname|sni|rrname|domain|url|md5|sha\d*|hash|ja3|ja4|fingerprint|serial", re.I)
+INDICATOR_VALUE = re.compile(
+    r"\d+\.\d+\.\d+|[0-9a-f]{0,4}:[0-9a-f:]*:[0-9a-f]*|\b[0-9a-f]{32,64}\b"
+    r"|\b[a-z0-9-]+\.(?:com|net|org|io|info|biz|xyz|top|ru|cn|example)\b", re.I)
+
+
+def indicators(detection):
+    """Fields or values of a detection that name an address, a domain or a hash."""
+    found = []
+
+    def walk(node, field=""):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if INDICATOR_FIELD.search(str(k).split("|")[0]):
+                    found.append(str(k))
+                walk(v, str(k))
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, field)
+        elif isinstance(node, str) and node not in OURS and INDICATOR_VALUE.search(node):
+            found.append(f"{field}: {node}")
+
+    walk({k: v for k, v in detection.items() if k != "condition"})
+    return found
 
 
 def test_no_rule_names_an_address_a_domain_or_a_hash():
-    # The bottom three levels: one change of server or a recompile and the
-    # rule is dead. Internal ranges describe our side, not the attacker's.
-    ours = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
+    # One change of server or a recompile and such a rule is dead. The
+    # internal ranges describe our side, not the attacker's.
     for path in glob.glob("rules/**/*.yml", recursive=True):
         with open(path, encoding="utf-8") as fh:
-            detection = fh.read().split("\ndetection:", 1)[1].split("\ncondition:")[0]
-        assert set(re.findall(r"\d+\.\d+\.\d+\.\d+(?:/\d+)?", detection)) <= ours, path
-        assert not re.search(r"\b[0-9a-f]{32,64}\b|hostname|sha256|md5", detection), path
+            assert indicators(yaml.safe_load(fh)["detection"]) == [], path
+
+
+@pytest.mark.parametrize("planted", [
+    {"tls.sni": "evil-c2.example"}, {"dns.rrname|endswith": "evil.com"}, {"signature|contains": "evil.com"},
+    {"src_ip|startswith": "198.51.100."}, {"src_ip": "2001:db8::bad"}, {"src_ip|cidr": ["10.0.0.0/8", "198.51.100.0/24"]},
+    {"fileinfo.sha256": "x"}, {"raw|contains": "DA39A3EE5E6B4B0D3255BFEF95601890AFD80709"},
+])
+def test_the_guard_sees_a_planted_indicator(planted):
+    assert indicators({"sel": planted, "condition": "sel"})

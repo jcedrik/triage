@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--format", choices=["auto", "json", "csv", "suricata"], default="auto",
                    help="input format (default: auto-detect; suricata = eve.json)")
     p.add_argument("--pivot-src-ip", action="store_true",
-                   help="merge incidents across hosts that share an external source IP")
+                   help="merge incidents across hosts that share an external address, attacker or destination")
     p.add_argument("--kql", metavar="FILE",
                    help="write Microsoft Sentinel KQL hunting queries for each incident to FILE")
     p.add_argument("--sigma", metavar="PATH",
